@@ -39,12 +39,13 @@ from .schemas.response import (
     DELETE_CATEGORY_RESPONSE,
     GET_ATTRIBUTES_RESPONSE,
 )
+from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 
 
 class ProductView(viewsets.ViewSet):
     permission_classes = [IsOwnerorReadonly]
     http_method_names = ['get', 'post', 'patch', 'delete']
-
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
     def get_queryset(self):
         return (
             ProductModel.objects
@@ -67,7 +68,7 @@ class ProductView(viewsets.ViewSet):
                     ' - **/?sort=-price**\n\n'
                     '**نکته! جدیدترین محصول به صورت پیشفرض دیده میشود و نیاز به مرتب سازی ندارد**',
         parameters=[
-            OpenApiParameter('search', str, description='**جستجو در نام و توضیحات**'),
+            OpenApiParameter('search', str, description='**جستجو در نام**'),
             OpenApiParameter('category', str, description='**فیلتر بر اساس دسته‌بندی**'),
             OpenApiParameter('page', str, description='**رفتن به شماره صفحه**'),
             OpenApiParameter('page_size', str, description='**تنظیم کردن سایز صفحه**'),
@@ -88,29 +89,27 @@ class ProductView(viewsets.ViewSet):
         sort = request.query_params.get('sort')
 
         if search:
-            queryset = queryset.filter(
-                Q(name__icontains=search) | Q(description__icontains=search)
-            )
+            queryset = queryset.filter(name__icontains=search)
 
         if category:
             queryset = queryset.filter(category__name=category)
 
         if min_price:
-            queryset = queryset.filter(base_price__gte=min_price)
+            queryset = queryset.filter(discounted_price__gte=min_price)
 
         if max_price:
-            queryset = queryset.filter(base_price__lte=max_price)
+            queryset = queryset.filter(discounted_price__lte=max_price)
 
         if sort:
             if sort == 'price':
-                queryset = queryset.order_by('base_price')
+                queryset = queryset.order_by('discounted_price')
             elif sort == '-price':
-                queryset = queryset.order_by('-base_price')
+                queryset = queryset.order_by('-discounted_price')
             elif sort == 'oldest':
                 queryset = queryset.order_by('id')
 
         for key, values in self.request.query_params.lists():
-            if key in ["page", "page_size", "sort"]:
+            if key in ["page", "page_size", "sort", "search", "min_price", "max_price", "category"]:
                 continue
             attribute_query = Q()
 
