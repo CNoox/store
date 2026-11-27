@@ -105,16 +105,16 @@ class ProfleUserSerializer(serializers.ModelSerializer):
         raise serializers.ValidationError('Invalid phone number. It must start with `09` and contain 11 digits, or start with `9` and contain 10 digits.')
 
     def validate_first_name(self, first_name):
-        if not len(first_name) > 4 and not len(first_name) < 32:
-            raise serializers.ValidationError('First name must be 4 digits and maximum length is 32 characters.')
-        if re.fullmatch(r'^(?:[آ-ی ]+|[a-z ]+)$', first_name):
+        if not len(first_name) > 2 and not len(first_name) < 100:
+            raise serializers.ValidationError('First name must be 2 digits and maximum length is 100 characters.')
+        if re.fullmatch(r'^(?:[آ-ی ]+|[A-z ]+)$', first_name):
             return first_name
         raise serializers.ValidationError('Invalid first name. It must contain only letter.')
 
     def validate_last_name(self, last_name):
-        if not len(last_name) > 4 and not len(last_name) < 32:
-            raise serializers.ValidationError('Last name must be 4 digits and maximum length is 32 characters.')
-        if re.fullmatch(r'^(?:[آ-ی ]+|[a-z ]+)$', last_name):
+        if not len(last_name) > 2 and not len(last_name) < 100:
+            raise serializers.ValidationError('Last name must be 2 digits and maximum length is 100 characters.')
+        if re.fullmatch(r'^(?:[آ-ی ]+|[A-z ]+)$', last_name):
             return last_name
         raise serializers.ValidationError('Invalid last name. It must contain only letter.')
 
