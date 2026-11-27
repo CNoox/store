@@ -1,10 +1,26 @@
 from django.db import transaction
 from rest_framework import status, viewsets
-from rest_framework.permissions import AllowAny
+from rest_framework import permissions
+from rest_framework.views import APIView
 from rest_framework.response import Response
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import NotFound, ValidationError
 from drf_spectacular.utils import extend_schema, OpenApiParameter
-from django.db.models import Q
+from django.db.models import (
+    Case,
+    DecimalField,
+    Exists,
+    F,
+    IntegerField,
+    OuterRef,
+    Prefetch,
+    Q,
+    Sum,
+    Subquery,
+    Value,
+    When,
+)
+from django.db.models.functions import Coalesce
+from django.db.models.deletion import ProtectedError
 from permission import IsOwnerorReadonly
 
 from paginator import paginate
@@ -15,13 +31,21 @@ from .models import (
     CategoryModel,
     AttributeModel,
     AttributeValueModel,
+    VariantModel,
+    VariantAttributeModel,
 )
 from .serializer import (
     AllProductSerializer,
+    ProductListSerializer,
     ProductSerializer,
+    ProductCreateSerializer,
     ProductImageSerializer,
     CategorySerializer,
     AttributeSerializer,
+    AttributeKeyReadSerializer,
+    AttributeValuesReadSerializer,
+    AttributeKeySerializer,
+    AttributeValueManagementSerializer,
 )
 from .schemas.response import (
     GET_PRODUCTS_RESPONSE,
@@ -37,25 +61,143 @@ from .schemas.response import (
     POST_CATEGORY_RESPONSE,
     UPDATE_CATEGORY_RESPONSE,
     DELETE_CATEGORY_RESPONSE,
-    GET_ATTRIBUTES_RESPONSE,
+    GET_ATTRIBUTE_KEYS_RESPONSE,
+    GET_ATTRIBUTE_VALUES_RESPONSE,
+    POST_ATTRIBUTE_RESPONSE,
+    UPDATE_ATTRIBUTE_RESPONSE,
+    DELETE_ATTRIBUTE_RESPONSE,
+    POST_ATTRIBUTE_VALUE_RESPONSE,
+    UPDATE_ATTRIBUTE_VALUE_RESPONSE,
+    DELETE_ATTRIBUTE_VALUE_RESPONSE,
 )
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 
 
+class AttributeKeyPermission(permissions.BasePermission):
+    def has_permission(self, request, view):
+        if request.method in permissions.SAFE_METHODS:
+            return True
+        return bool(
+            request.user
+            and request.user.is_authenticated
+            and request.user.is_superuser
+        )
+
+
+class AttributeValuePermission(permissions.BasePermission):
+    def has_permission(self, request, view):
+        if not request.user or not request.user.is_authenticated:
+            return False
+        if request.method == 'POST':
+            return bool(request.user.is_superuser or request.user.is_staff)
+        return bool(request.user.is_superuser)
+
+
+class ProductWritePermission(permissions.BasePermission):
+    def has_permission(self, request, view):
+        if request.method in permissions.SAFE_METHODS:
+            return True
+        user = request.user
+        return bool(
+            user
+            and user.is_authenticated
+            and (user.is_superuser or user.is_staff)
+        )
+
+
 class ProductView(viewsets.ViewSet):
-    permission_classes = [IsOwnerorReadonly]
+    permission_classes = [ProductWritePermission]
     http_method_names = ['get', 'post', 'patch', 'delete']
     parser_classes = [MultiPartParser, FormParser, JSONParser]
-    def get_queryset(self):
-        return (
-            ProductModel.objects
-            .select_related('category')
-            .prefetch_related(
-                'images',
-                'product_attribute_values__attribute_value__attribute',
+
+    def _annotate_product_sales(self, queryset):
+        available = VariantModel.objects.filter(
+            product_id=OuterRef("pk"), stock__gt=0
+        ).annotate(
+            effective_price=Case(
+                When(discounted_price__isnull=False, then=F("discounted_price")),
+                default=F("base_price"),
+                output_field=DecimalField(max_digits=15, decimal_places=2),
             )
-            .order_by('-id')
         )
+        total_stock = (
+            VariantModel.objects.filter(product_id=OuterRef("pk"))
+            .order_by()
+            .values("product_id")
+            .annotate(total=Sum("stock"))
+            .values("total")[:1]
+        )
+        minimum_available_price = (
+            available.order_by("effective_price", "pk")
+            .values("effective_price")[:1]
+        )
+        return queryset.annotate(
+            total_stock=Coalesce(
+                Subquery(total_stock, output_field=IntegerField()),
+                Value(0),
+                output_field=IntegerField(),
+            ),
+            has_available_variants=Exists(available),
+            list_effective_price=Subquery(
+                minimum_available_price,
+                output_field=DecimalField(max_digits=15, decimal_places=2),
+            ),
+            list_base_price=Subquery(
+                available.order_by("effective_price", "pk").values("base_price")[:1],
+                output_field=DecimalField(max_digits=15, decimal_places=2),
+            ),
+            list_discounted_price=Subquery(
+                available.order_by("effective_price", "pk")
+                .values("discounted_price")[:1],
+                output_field=DecimalField(max_digits=15, decimal_places=2),
+            ),
+            min_available_effective_price=Subquery(
+                available.order_by("effective_price", "pk")
+                .values("effective_price")[:1],
+                output_field=DecimalField(max_digits=15, decimal_places=2),
+            ),
+            max_available_effective_price=Subquery(
+                available.order_by("-effective_price", "pk")
+                .values("effective_price")[:1],
+                output_field=DecimalField(max_digits=15, decimal_places=2),
+            ),
+        )
+
+    def get_list_queryset(self):
+        queryset = self._annotate_product_sales(ProductModel.objects.select_related("category"))
+        variants = VariantModel.objects.order_by("pk").prefetch_related(
+            Prefetch(
+                "attributes",
+                queryset=VariantAttributeModel.objects.select_related(
+                    "attribute_value__attribute"
+                ).order_by("pk"),
+            )
+        )
+        return queryset.prefetch_related(
+            Prefetch(
+                "images",
+                queryset=ProductImageModel.objects.order_by("pk"),
+                to_attr="card_images",
+            ),
+            Prefetch("variants", queryset=variants),
+        ).order_by("-id")
+
+    def get_queryset(self):
+        variants = VariantModel.objects.order_by("pk").prefetch_related(
+            Prefetch(
+                "attributes",
+                queryset=VariantAttributeModel.objects.select_related(
+                    "attribute_value__attribute"
+                ).order_by("pk"),
+            )
+        )
+        queryset = self._annotate_product_sales(
+            ProductModel.objects.select_related("category")
+        )
+        return queryset.prefetch_related(
+            "images",
+            Prefetch("variants", queryset=variants),
+        ).order_by("-id")
 
     @extend_schema(
         responses=GET_PRODUCTS_RESPONSE,
@@ -80,7 +222,7 @@ class ProductView(viewsets.ViewSet):
         ],
     )
     def list(self, request):
-        queryset = self.get_queryset()
+        queryset = self.get_list_queryset()
 
         search = request.query_params.get('search')
         category = request.query_params.get('category')
@@ -89,34 +231,52 @@ class ProductView(viewsets.ViewSet):
         sort = request.query_params.get('sort')
 
         if search:
-            queryset = queryset.filter(name__icontains=search)
+            queryset = queryset.filter(title__icontains=search)
 
         if category:
-            queryset = queryset.filter(category__name=category)
+            queryset = queryset.filter(
+                Q(category__name__iexact=category)
+                | Q(category__slug__iexact=category)
+            )
 
         if min_price:
-            queryset = queryset.filter(discounted_price__gte=min_price)
+            try:
+                min_price = int(min_price)
+            except (TypeError, ValueError):
+                raise ValidationError({"min_price": "Must be a non-negative integer."})
+            if min_price < 0:
+                raise ValidationError({"min_price": "Must be a non-negative integer."})
+            queryset = queryset.filter(min_available_effective_price__gte=min_price)
 
         if max_price:
-            queryset = queryset.filter(discounted_price__lte=max_price)
+            try:
+                max_price = int(max_price)
+            except (TypeError, ValueError):
+                raise ValidationError({"max_price": "Must be a non-negative integer."})
+            if max_price < 0:
+                raise ValidationError({"max_price": "Must be a non-negative integer."})
+            queryset = queryset.filter(max_available_effective_price__lte=max_price)
 
         if sort:
             if sort == 'price':
-                queryset = queryset.order_by('discounted_price')
+                queryset = queryset.order_by(
+                    F("list_effective_price").asc(nulls_last=True), "id"
+                )
             elif sort == '-price':
-                queryset = queryset.order_by('-discounted_price')
+                queryset = queryset.order_by(
+                    F("list_effective_price").desc(nulls_last=True), "-id"
+                )
             elif sort == 'oldest':
                 queryset = queryset.order_by('id')
 
         for key, values in self.request.query_params.lists():
             if key in ["page", "page_size", "sort", "search", "min_price", "max_price", "category"]:
                 continue
-            attribute_query = Q()
-
+            attribute_query = Q(pk__in=[])
             for value in values:
                 attribute_query |= Q(
-                    product_attribute_values__attribute_value__attribute__key=key,
-                    product_attribute_values__attribute_value__value=value
+                    variants__attributes__attribute_value__attribute__key=key,
+                    variants__attributes__attribute_value__value=value,
                 )
 
             queryset = queryset.filter(attribute_query)
@@ -125,7 +285,7 @@ class ProductView(viewsets.ViewSet):
 
         paginator = paginate()
         page = paginator.paginate_queryset(queryset, request)
-        serializer = AllProductSerializer(page, many=True, context={'request': request})
+        serializer = ProductListSerializer(page, many=True, context={'request': request})
         return paginator.get_paginated_response(serializer.data)
 
     @extend_schema(responses=GET_PRODUCT_RESPONSE)
@@ -140,12 +300,15 @@ class ProductView(viewsets.ViewSet):
             status=status.HTTP_200_OK,
         )
 
-    @extend_schema(request=ProductSerializer, responses=POST_PRODUCT_RESPONSE)
+    @extend_schema(request=ProductCreateSerializer, responses=POST_PRODUCT_RESPONSE)
     @transaction.atomic
     def create(self, request):
-        serializer = ProductSerializer(data=request.data, context={'request': request})
+        serializer = ProductCreateSerializer(
+            data=request.data, context={'request': request}
+        )
         serializer.is_valid(raise_exception=True)
         product = serializer.save()
+        product = self.get_queryset().get(pk=product.pk)
 
         return Response(
             AllProductSerializer(product, context={'request': request}).data,
@@ -168,6 +331,7 @@ class ProductView(viewsets.ViewSet):
         )
         serializer.is_valid(raise_exception=True)
         product = serializer.save()
+        product = self.get_queryset().get(pk=product.pk)
 
         return Response(
             AllProductSerializer(product, context={'request': request}).data,
@@ -287,42 +451,170 @@ class CategoryView(viewsets.ViewSet):
         if not category:
             raise NotFound('Category Not Found.')
 
-        category.delete()
+        try:
+            category.delete()
+        except ProtectedError:
+            raise ValidationError(
+                {'category': 'Cannot delete a category that contains products.'}
+            )
         return Response({'message': 'Category was deleted.'}, status=status.HTTP_204_NO_CONTENT)
 
 
-class AttributeView(viewsets.ViewSet):
+class AttributeKeyListView(APIView):
     permission_classes = [IsOwnerorReadonly]
-    http_method_names = ['get']
 
-    def get_queryset(self):
-        return AttributeModel.objects.prefetch_related('values').order_by('-id')
-
-    @extend_schema(responses=GET_ATTRIBUTES_RESPONSE)
-    def list(self, request):
-
-        attr_values = (
-            AttributeValueModel.objects
-            .select_related('attribute')
-            .values('attribute__key', 'value')
-            .distinct()
-            .order_by('attribute__key')
+    @extend_schema(responses=GET_ATTRIBUTE_KEYS_RESPONSE)
+    def get(self, request):
+        attributes = AttributeModel.objects.order_by("key", "pk")
+        return Response(
+            AttributeKeyReadSerializer(attributes, many=True).data,
+            status=status.HTTP_200_OK,
         )
 
-        data = {}
-        for item in attr_values:
-            key = item['attribute__key']
-            value = item['value']
-            data.setdefault(key, []).append(value)
 
-        result = [{'key': key, 'values': values} for key, values in data.items()]
-        return Response(result, status=status.HTTP_200_OK)
+class AttributeValuesView(APIView):
+    permission_classes = [IsOwnerorReadonly]
 
-    @extend_schema(responses=GET_ATTRIBUTES_RESPONSE)
-    def retrieve(self, request, pk=None):
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                name="key",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=True,
+                description="Exact attribute key.",
+            )
+        ],
+        responses={
+            200: AttributeValuesReadSerializer,
+            400: GET_ATTRIBUTE_VALUES_RESPONSE[400],
+            404: GET_ATTRIBUTE_VALUES_RESPONSE[404],
+        },
+    )
+    def get(self, request):
+        key = request.query_params.get("key")
+        if not key:
+            raise ValidationError({"key": "This query parameter is required."})
+        attribute = (
+            AttributeModel.objects.filter(key=key)
+            .prefetch_related(
+                Prefetch(
+                    "values",
+                    queryset=AttributeValueModel.objects.order_by("value", "pk"),
+                )
+            )
+            .first()
+        )
+        if attribute is None:
+            raise NotFound("Attribute key not found.")
+        return Response(
+            AttributeValuesReadSerializer(attribute).data,
+            status=status.HTTP_200_OK,
+        )
+
+
+class AttributeKeyView(viewsets.ViewSet):
+    permission_classes = [AttributeKeyPermission]
+    http_method_names = ['post', 'patch', 'delete']
+
+    def get_queryset(self):
+        return AttributeModel.objects.all()
+
+    @extend_schema(request=AttributeKeySerializer, responses=POST_ATTRIBUTE_RESPONSE)
+    def create(self, request):
+        serializer = AttributeKeySerializer(
+            data=request.data,
+            context={'request': request},
+        )
+        serializer.is_valid(raise_exception=True)
+        attribute = serializer.save()
+        return Response(
+            AttributeSerializer(attribute).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+    @extend_schema(request=AttributeKeySerializer, responses=UPDATE_ATTRIBUTE_RESPONSE)
+    def partial_update(self, request, pk=None):
         attribute = self.get_queryset().filter(pk=pk).first()
-
         if not attribute:
             raise NotFound('Attribute Not Found.')
+        serializer = AttributeKeySerializer(
+            attribute,
+            data=request.data,
+            partial=True,
+            context={'request': request},
+        )
+        serializer.is_valid(raise_exception=True)
+        attribute = serializer.save()
+        return Response(
+            AttributeSerializer(attribute).data,
+            status=status.HTTP_200_OK,
+        )
 
-        return Response(AttributeSerializer(attribute).data, status=status.HTTP_200_OK)
+    @extend_schema(responses=DELETE_ATTRIBUTE_RESPONSE)
+    def destroy(self, request, pk=None):
+        attribute = self.get_queryset().filter(pk=pk).first()
+        if not attribute:
+            raise NotFound('Attribute Not Found.')
+        try:
+            attribute.delete()
+        except ProtectedError:
+            raise ValidationError(
+                {'attribute': 'Cannot delete an attribute that is assigned to products or variants.'}
+            )
+        return Response(
+            {'message': 'Attribute was deleted.'},
+            status=status.HTTP_204_NO_CONTENT,
+        )
+
+
+class AttributeValueView(viewsets.ViewSet):
+    permission_classes = [AttributeValuePermission]
+    http_method_names = ['post', 'patch', 'delete']
+
+    @extend_schema(request=AttributeValueManagementSerializer, responses=POST_ATTRIBUTE_VALUE_RESPONSE)
+    def create(self, request):
+        serializer = AttributeValueManagementSerializer(
+            data=request.data,
+            context={'request': request},
+        )
+        serializer.is_valid(raise_exception=True)
+        value = serializer.save()
+        return Response(
+            AttributeValueManagementSerializer(value).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+    @extend_schema(request=AttributeValueManagementSerializer, responses=UPDATE_ATTRIBUTE_VALUE_RESPONSE)
+    def partial_update(self, request, pk=None):
+        value = AttributeValueModel.objects.select_related('attribute').filter(pk=pk).first()
+        if not value:
+            raise NotFound('Attribute value Not Found.')
+        serializer = AttributeValueManagementSerializer(
+            value,
+            data=request.data,
+            partial=True,
+            context={'request': request},
+        )
+        serializer.is_valid(raise_exception=True)
+        value = serializer.save()
+        return Response(
+            AttributeValueManagementSerializer(value).data,
+            status=status.HTTP_200_OK,
+        )
+
+    @extend_schema(responses=DELETE_ATTRIBUTE_VALUE_RESPONSE)
+    def destroy(self, request, pk=None):
+        value = AttributeValueModel.objects.filter(pk=pk).first()
+        if not value:
+            raise NotFound('Attribute value Not Found.')
+        try:
+            value.delete()
+        except ProtectedError:
+            raise ValidationError(
+                {'value': 'Cannot delete an attribute value that is assigned to a product or variant.'}
+            )
+        return Response(
+            {'message': 'Attribute value was deleted.'},
+            status=status.HTTP_204_NO_CONTENT,
+        )

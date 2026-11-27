@@ -29,7 +29,7 @@ class OrderModel(models.Model):
         DELIVERED = "delivered", "Delivered"
         CANCELLED = "cancelled", "Cancelled"
 
-    order_number = models.CharField(max_length=20, unique=False, editable=False)
+    order_number = models.CharField(max_length=20, unique=True, editable=False)
     user = models.ForeignKey(UserModel,on_delete=models.CASCADE,related_name="orders",)
     status = models.CharField(max_length=20,choices=Status.choices,)
     total_price = models.CharField()

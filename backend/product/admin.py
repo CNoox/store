@@ -1,34 +1,51 @@
 from django.contrib import admin
-from .models import CategoryModel, ProductModel, ProductImageModel, AttributeModel, AttributeValueModel, ProductAttributeValue
-from unfold.admin import ModelAdmin
+from django.core.exceptions import ValidationError
+from django.db import models
+from django.utils.text import slugify
 
-# Register your models here.
+from .models import (
+    AttributeModel,
+    AttributeValueModel,
+    CategoryModel,
+    ProductImageModel,
+    ProductModel,
+    VariantAttributeModel,
+    VariantModel,
+)
 
-@admin.register(CategoryModel)
-class CategoryModelAdmin(ModelAdmin):
-    list_display = ('name', 'slug')
-    exclude = ['slug']
+
+class VariantInline(admin.TabularInline):
+    model = VariantModel
+    fields = ("base_price", "discounted_price", "stock")
+    extra = 1
+    min_num = 1
+    validate_min = True
+
 
 @admin.register(ProductModel)
-class ProductModelAdmin(ModelAdmin):
-    list_display = ('name', 'slug', 'description')
-    exclude = ['slug']
+class ProductAdmin(admin.ModelAdmin):
+    inlines = [VariantInline]
+    list_display = ("title", "category")
+    search_fields = ("title", "description")
+    list_filter = ("category",)
 
-@admin.register(ProductImageModel)
-class ProductImageModelAdmin(ModelAdmin):
-    list_display = ('image', 'product','id')
+    def save_model(self, request, obj, form, change):
+        if change:
+            super().save_model(request, obj, form, change)
+            return
+        if not obj.slug:
+            obj.slug = slugify(obj.title)
+        obj.full_clean()
+        models.Model.save(obj, force_insert=True)
 
-@admin.register(AttributeModel)
-class ProductAttributeModelAdmin(ModelAdmin):
-    list_display = ('key', 'type')
+    def save_related(self, request, form, formsets, change):
+        super().save_related(request, form, formsets, change)
+        if not form.instance.variants.exists():
+            raise ValidationError("A product must have at least one variant.")
 
-@admin.register(AttributeValueModel)
-class AttributeValueModelAdmin(ModelAdmin):
-    list_display = ('attribute', 'value')
 
-    def get_attribute(self, obj):
-        return obj.attribute.key
-
-@admin.register(ProductAttributeValue)
-class ProductAttributeValueAdmin(ModelAdmin):
-    list_display = ('attribute_value', 'product')
+admin.site.register(CategoryModel)
+admin.site.register(ProductImageModel)
+admin.site.register(AttributeModel)
+admin.site.register(AttributeValueModel)
+admin.site.register(VariantAttributeModel)

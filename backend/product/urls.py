@@ -1,5 +1,11 @@
 from django.urls import path
-from .views import ProductView, ProductImageView, CategoryView, AttributeView
+from .views import (
+    ProductView,
+    ProductImageView,
+    CategoryView,
+    AttributeKeyView,
+    AttributeValueView,
+)
 
 app_name = 'product'
 urlpatterns = [
@@ -8,5 +14,14 @@ urlpatterns = [
     path('image/<int:pk>/', ProductImageView.as_view({'delete': 'destroy','get': 'retrieve','patch':'partial_update'})),
     path('category/', CategoryView.as_view({'get': 'list','post': 'create'})),
     path('category/<int:pk>/', CategoryView.as_view({'delete': 'destroy','get': 'retrieve','patch':'partial_update'})),
-    path('types/', AttributeView.as_view({'get': 'list'})),
+    path('types/', AttributeKeyView.as_view({'post': 'create'})),
+    path('types/<int:pk>/', AttributeKeyView.as_view({
+        'patch': 'partial_update',
+        'delete': 'destroy',
+    })),
+    path('types/values/', AttributeValueView.as_view({'post': 'create'})),
+    path('types/values/<int:pk>/', AttributeValueView.as_view({
+        'patch': 'partial_update',
+        'delete': 'destroy',
+    })),
 ]

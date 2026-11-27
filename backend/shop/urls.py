@@ -17,6 +17,7 @@ Including another URLconf
 from django.contrib import admin
 from django.urls import path, include
 from drf_spectacular.views import SpectacularAPIView, SpectacularRedocView, SpectacularSwaggerView
+from product.views import AttributeKeyListView, AttributeValuesView
 
 urlpatterns = [
     path('admin/', admin.site.urls),
@@ -25,5 +26,7 @@ urlpatterns = [
     path('api/schema/swagger-ui/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger'),
     path('api/account/', include('account.urls', namespace='account')),
     path('api/product/', include('product.urls', namespace='product')),
+    path('api/attributes/keys/', AttributeKeyListView.as_view(), name='attribute-keys'),
+    path('api/attributes/values/', AttributeValuesView.as_view(), name='attribute-values'),
     path('api/order/', include('order.urls', namespace='order')),
 ]
