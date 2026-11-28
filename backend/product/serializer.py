@@ -247,7 +247,7 @@ def _attribute_list_from_variants(variants):
 
 
 class ProductListSerializer(serializers.ModelSerializer):
-    id = serializers.CharField(read_only=True)
+    id = serializers.IntegerField(read_only=True)
     name = serializers.CharField(source="title", read_only=True)
     category = serializers.CharField(source="category.slug", read_only=True)
     category_label = serializers.CharField(source="category.name", read_only=True)
@@ -312,7 +312,7 @@ class VariantReadSerializer(serializers.ModelSerializer):
 
 
 class ProductDetailSerializer(serializers.ModelSerializer):
-    id = serializers.CharField(read_only=True)
+    id = serializers.IntegerField(read_only=True)
     category = serializers.CharField(source="category.slug", read_only=True)
     category_label = serializers.CharField(source="category.name", read_only=True)
     images = ProductImageOutputSerializer(many=True, read_only=True)
