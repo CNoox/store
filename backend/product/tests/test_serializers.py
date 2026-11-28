@@ -102,6 +102,29 @@ class ProductSerializerTests(TestCase):
         self.assertIn("remove_image_ids", serializer.errors)
         self.assertNotIn("remove_image_ids", serializer.fields)
 
+    def test_variant_id_is_not_part_of_create_schema_but_is_available_for_updates(self):
+        create_variant_fields = ProductCreateSerializer().fields[
+            "variants"
+        ].child.fields
+        update_variant_fields = ProductSerializer().fields["variants"].child.fields
+
+        self.assertNotIn("id", create_variant_fields)
+        self.assertIn("id", update_variant_fields)
+
+        serializer = ProductCreateSerializer(
+            data=self.payload(
+                variants=[{
+                    "id": 123,
+                    "base_price": 500,
+                    "stock": 1,
+                    "attributes": {"color": "black"},
+                }]
+            ),
+            context=self.admin_context,
+        )
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("variants", serializer.errors)
+
     def test_variant_price_discount_and_stock_validation(self):
         invalid_cases = (
             {"base_price": "0", "stock": 1},

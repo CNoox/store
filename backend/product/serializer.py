@@ -141,9 +141,8 @@ class AttributeValueManagementSerializer(
         return attrs
 
 
-class VariantWriteSerializer(_StrictSerializerMixin, serializers.Serializer):
-    allowed_fields = ("id", "base_price", "discounted_price", "stock", "attributes")
-    id = serializers.IntegerField(required=False, min_value=1)
+class VariantFieldsSerializer(_StrictSerializerMixin, serializers.Serializer):
+    allowed_fields = ("base_price", "discounted_price", "stock", "attributes")
     base_price = serializers.DecimalField(
         max_digits=15, decimal_places=2, min_value=Decimal("0.01")
     )
@@ -178,6 +177,11 @@ class VariantWriteSerializer(_StrictSerializerMixin, serializers.Serializer):
                     {key: "Attribute value cannot be blank."}
                 )
         return assignments
+
+
+class VariantWriteSerializer(VariantFieldsSerializer):
+    allowed_fields = ("id", *VariantFieldsSerializer.allowed_fields)
+    id = serializers.IntegerField(required=False, min_value=1)
 
 
 class ProductImageSerializer(serializers.ModelSerializer):
@@ -565,6 +569,7 @@ JSONListField = serializers.ListField
 
 
 class ProductCreateSerializer(ProductSerializer):
+    variants = VariantFieldsSerializer(many=True, required=False)
     allowed_input_fields = frozenset({
         "title", "description", "category", "images", "variants",
     })

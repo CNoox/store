@@ -111,6 +111,25 @@ class ProductEndpointTests(TestCase):
             ProductModel.objects.filter(title="Missing Variant Product").exists()
         )
 
+    def test_api_post_rejects_client_variant_id(self):
+        response = self.client.post(
+            "/api/product/",
+            {
+                "title": "Client Variant ID",
+                "description": "POST must generate variant IDs",
+                "category": self.category.pk,
+                "variants": [{
+                    "id": 987,
+                    "base_price": 100,
+                    "stock": 1,
+                }],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("variants", response.data["error"]["details"])
+        self.assertFalse(ProductModel.objects.filter(title="Client Variant ID").exists())
+
     def make_png(self, name="product.png"):
         image = Image.new("RGB", (2, 2), "blue")
         output = BytesIO()
@@ -359,6 +378,31 @@ class ProductEndpointTests(TestCase):
         )
         self.assertEqual(rejected.status_code, 400)
         self.assertEqual(product.variants.count(), 1)
+
+    def test_patch_variant_id_updates_existing_variant(self):
+        product = self.create_product(
+            "Update Variant", [{"base_price": 100, "stock": 2}]
+        )
+        variant = product.variants.get()
+        response = self.client.patch(
+            f"/api/product/{product.pk}/",
+            {
+                "variants": [{
+                    "id": variant.pk,
+                    "base_price": 150,
+                    "discounted_price": None,
+                    "stock": 5,
+                    "attributes": {},
+                }],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(product.variants.count(), 1)
+        variant.refresh_from_db()
+        self.assertEqual(variant.pk, response.data["variants"][0]["id"])
+        self.assertEqual(variant.base_price, 150)
+        self.assertEqual(variant.stock, 5)
 
     def test_remove_image_ids_are_patch_only(self):
         product = self.create_product(
