@@ -206,9 +206,8 @@ class ProductView(viewsets.ViewSet):
                     ' - **/?key=value&key=value**\n'
                     ' - **/?رنگ=blue&جنس=nakh**\n\n'
                     '**برای مرتب سازی از این عبارات استفاده شده**\n\n'
-                    ' - **/?sort=oldest**\n'
-                    ' - **/?sort=price**\n'
-                    ' - **/?sort=-price**\n\n'
+                    ' - **/?sort=price_asc**\n'
+                    ' - **/?sort=price_desc**\n\n'
                     '**نکته! جدیدترین محصول به صورت پیشفرض دیده میشود و نیاز به مرتب سازی ندارد**',
         parameters=[
             OpenApiParameter('search', str, description='**جستجو در نام**'),
@@ -259,16 +258,14 @@ class ProductView(viewsets.ViewSet):
             queryset = queryset.filter(max_available_effective_price__lte=max_price)
 
         if sort:
-            if sort == 'price':
+            if sort == 'price_asc':
                 queryset = queryset.order_by(
                     F("list_effective_price").asc(nulls_last=True), "id"
                 )
-            elif sort == '-price':
+            elif sort == 'price_desc':
                 queryset = queryset.order_by(
                     F("list_effective_price").desc(nulls_last=True), "-id"
                 )
-            elif sort == 'oldest':
-                queryset = queryset.order_by('id')
 
         for key, values in self.request.query_params.lists():
             if key in ["page", "page_size", "sort", "search", "min_price", "max_price", "category"]:
