@@ -5,6 +5,7 @@ from .views import (
     CategoryView,
     AttributeKeyView,
     AttributeValueView,
+    AttributeValuesView,
 )
 
 app_name = 'product'
@@ -14,11 +15,12 @@ urlpatterns = [
     path('image/<int:pk>/', ProductImageView.as_view({'delete': 'destroy','get': 'retrieve','patch':'partial_update'})),
     path('category/', CategoryView.as_view({'get': 'list','post': 'create'})),
     path('category/<int:pk>/', CategoryView.as_view({'delete': 'destroy','get': 'retrieve','patch':'partial_update'})),
-    path('types/', AttributeKeyView.as_view({'post': 'create'})),
+    # path('types/', AttributeKeyView.as_view({'post': 'create'}),),
     path('types/<int:pk>/', AttributeKeyView.as_view({
         'patch': 'partial_update',
         'delete': 'destroy',
     })),
+    path('types/', AttributeValuesView.as_view(),name='attribute-values'),
     path('types/values/', AttributeValueView.as_view({'post': 'create'})),
     path('types/values/<int:pk>/', AttributeValueView.as_view({
         'patch': 'partial_update',

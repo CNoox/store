@@ -71,6 +71,7 @@ from .schemas.response import (
     DELETE_ATTRIBUTE_VALUE_RESPONSE,
 )
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
+from django.http import JsonResponse
 
 
 class AttributeKeyPermission(permissions.BasePermission):
@@ -273,12 +274,14 @@ class ProductView(viewsets.ViewSet):
             if key in ["page", "page_size", "sort", "search", "min_price", "max_price", "category"]:
                 continue
             attribute_query = Q(pk__in=[])
+            print(key, values)
+            print(attribute_query)
             for value in values:
                 attribute_query |= Q(
-                    variants__attributes__attribute_value__attribute__key=key,
+                    variants__attributes__attribute_value__attribute__key__iexact=key,
                     variants__attributes__attribute_value__value=value,
                 )
-
+            print(attribute_query)
             queryset = queryset.filter(attribute_query)
 
         queryset = queryset.distinct()
@@ -476,15 +479,9 @@ class AttributeValuesView(APIView):
     permission_classes = [IsOwnerorReadonly]
 
     @extend_schema(
-        parameters=[
-            OpenApiParameter(
-                name="key",
-                type=str,
-                location=OpenApiParameter.QUERY,
-                required=True,
-                description="Exact attribute key.",
-            )
-        ],
+        tags=["attributes"],
+        parameters=[OpenApiParameter("page",int,description="رفتن به شماره صفحه"),
+                    OpenApiParameter("page_size",int,description="تنظیم کردن سایز صفحه"),],
         responses={
             200: AttributeValuesReadSerializer,
             400: GET_ATTRIBUTE_VALUES_RESPONSE[400],
@@ -492,25 +489,33 @@ class AttributeValuesView(APIView):
         },
     )
     def get(self, request):
-        key = request.query_params.get("key")
-        if not key:
-            raise ValidationError({"key": "This query parameter is required."})
-        attribute = (
-            AttributeModel.objects.filter(key=key)
+        attribute = ((
+            AttributeModel.objects.all()
             .prefetch_related(
                 Prefetch(
                     "values",
-                    queryset=AttributeValueModel.objects.order_by("value", "pk"),
+                    queryset=AttributeValueModel.objects.order_by("value", "pk").only("value","label")),
                 )
             )
-            .first()
         )
-        if attribute is None:
-            raise NotFound("Attribute key not found.")
-        return Response(
-            AttributeValuesReadSerializer(attribute).data,
-            status=status.HTTP_200_OK,
-        )
+        file = [
+            {
+                "key": attribute.key,
+                "label": attribute.label or attribute.key,
+                "values": [
+                    {
+                        "value": value.value,
+                        "label": value.label or value.value,
+
+                    }
+                    for value in attribute.values.all()
+                ]
+            }
+            for attribute in attribute
+        ]
+        paginator = paginate()
+        paginated_file = paginator.paginate_queryset(file, request)
+        return paginator.get_paginated_response(paginated_file)
 
 
 class AttributeKeyView(viewsets.ViewSet):
@@ -566,7 +571,6 @@ class AttributeKeyView(viewsets.ViewSet):
             {'message': 'Attribute was deleted.'},
             status=status.HTTP_204_NO_CONTENT,
         )
-
 
 class AttributeValueView(viewsets.ViewSet):
     permission_classes = [AttributeValuePermission]
