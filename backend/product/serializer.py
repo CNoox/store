@@ -12,6 +12,8 @@ from .models import (
     ProductModel,
     VariantAttributeModel,
     VariantModel,
+    ColorModel,
+    ColorVariantModel
 )
 
 
@@ -142,7 +144,7 @@ class AttributeValueManagementSerializer(
 
 
 class VariantFieldsSerializer(_StrictSerializerMixin, serializers.Serializer):
-    allowed_fields = ("base_price", "discounted_price", "stock", "attributes")
+    allowed_fields = ("base_price", "discounted_price", "stock", "attributes","color")
     base_price = serializers.DecimalField(
         max_digits=15, decimal_places=2, min_value=Decimal("0.01")
     )
@@ -156,9 +158,9 @@ class VariantFieldsSerializer(_StrictSerializerMixin, serializers.Serializer):
     stock = serializers.IntegerField(min_value=0)
     attributes = serializers.DictField(
         child=serializers.CharField(max_length=100, trim_whitespace=True),
-        required=False,
         default=dict,
     )
+    color = serializers.IntegerField()
 
     def validate(self, attrs):
         discount = attrs.get("discounted_price")
@@ -168,14 +170,23 @@ class VariantFieldsSerializer(_StrictSerializerMixin, serializers.Serializer):
             )
         return attrs
 
+    def validate_color(self, color):
+        if not ColorModel.objects.filter(id=color).exists():
+            raise serializers.ValidationError("Invalid color.")
+        return color
+
     def validate_attributes(self, assignments):
         for key, value in assignments.items():
             if not key:
                 raise serializers.ValidationError("Attribute key cannot be blank.")
+            if not AttributeModel.objects.filter(key=key).exists():
+                raise serializers.ValidationError("Attribute key does not exist.")
             if not value.strip():
                 raise serializers.ValidationError(
                     {key: "Attribute value cannot be blank."}
                 )
+            if not AttributeValueModel.objects.filter(value=value).exists():
+                raise serializers.ValidationError("Attribute value does not exist.")
         return assignments
 
 
@@ -249,10 +260,28 @@ def _attribute_list_from_variants(variants):
         for key in sorted(values_by_key)
     ]
 
+def _color_list_from_variants(variants):
+    values = []
+    temp_id = ""
+    for variant in variants:
+        colors = getattr(variant, "_prefetched_objects_cache", {}).get(
+            "colors", variant.colors.all()
+        )
+        for color in colors:
+            value = color.color.value
+            label = color.color.label or color.color.value
+            hex_color = color.color.hex
+            if temp_id != color.color.id:
+                values.append({"value": value, "label": label, "hex": hex_color})
+                temp_id = color.color.id
+    return values
+
+
+
 
 class ProductListSerializer(serializers.ModelSerializer):
     id = serializers.IntegerField(read_only=True)
-    name = serializers.CharField(source="title", read_only=True)
+    title = serializers.CharField(read_only=True)
     category = serializers.CharField(source="category.slug", read_only=True)
     category_label = serializers.CharField(source="category.name", read_only=True)
     stock = serializers.IntegerField(source="total_stock", read_only=True)
@@ -260,15 +289,22 @@ class ProductListSerializer(serializers.ModelSerializer):
     discounted_price = serializers.SerializerMethodField()
     images = serializers.SerializerMethodField()
     attribute_list = serializers.SerializerMethodField()
-    is_available = serializers.BooleanField(source="has_available_variants", read_only=True)
+    is_available = serializers.BooleanField(read_only=True)
+    color_list = serializers.SerializerMethodField()
 
     class Meta:
         model = ProductModel
         fields = [
-            "id", "name", "category", "category_label", "description", "stock",
+            "id", "title", "category", "category_label", "description", "stock",
             "base_price", "discounted_price", "images", "attribute_list",
-            "is_available",
+            "is_available","color_list",
         ]
+
+    def get_color_list(self, obj):
+        variants = getattr(obj, "_prefetched_objects_cache", {}).get(
+            "variants", obj.variants.all()
+        )
+        return _color_list_from_variants(variants)
 
     def get_base_price(self, obj):
         return _price_value(getattr(obj, "list_base_price", None))
@@ -296,10 +332,22 @@ class VariantReadSerializer(serializers.ModelSerializer):
     base_price = serializers.SerializerMethodField()
     discounted_price = serializers.SerializerMethodField()
     attributes = serializers.SerializerMethodField()
+    color = serializers.SerializerMethodField()
 
     class Meta:
         model = VariantModel
-        fields = ["id", "stock", "base_price", "discounted_price", "attributes"]
+        fields = ["id", "stock", "base_price", "discounted_price", "attributes", "color"]
+
+    def get_color(self, obj):
+        colors = getattr(obj, "_prefetched_objects_cache", {}).get(
+            "colors", obj.colors.all()
+        )
+        colors = colors.first()
+        value = colors.color.value
+        label = colors.color.label or colors.color.value
+        hex_color = colors.color.hex
+        color_dict = {"value": value, "label": label, "hex": hex_color}
+        return color_dict
 
     def get_base_price(self, obj):
         return _price_value(obj.base_price)
@@ -320,16 +368,17 @@ class ProductDetailSerializer(serializers.ModelSerializer):
     category = serializers.CharField(source="category.slug", read_only=True)
     category_label = serializers.CharField(source="category.name", read_only=True)
     images = ProductImageOutputSerializer(many=True, read_only=True)
-    is_available = serializers.BooleanField(source="has_available_variants", read_only=True)
+    is_available = serializers.BooleanField(read_only=True)
     stock = serializers.IntegerField(source="total_stock", read_only=True)
     attribute_list = serializers.SerializerMethodField()
     variants = VariantReadSerializer(many=True, read_only=True)
+    color_list = serializers.SerializerMethodField()
 
     class Meta:
         model = ProductModel
         fields = [
             "id", "title", "category", "category_label", "description", "images",
-            "is_available", "stock", "attribute_list", "variants",
+            "is_available", "stock", "attribute_list", "variants", "color_list"
         ]
 
     def get_attribute_list(self, obj):
@@ -337,6 +386,12 @@ class ProductDetailSerializer(serializers.ModelSerializer):
             "variants", obj.variants.all()
         )
         return _attribute_list_from_variants(variants)
+
+    def get_color_list(self, obj):
+        variants = getattr(obj, "_prefetched_objects_cache", {}).get(
+            "variants", obj.variants.all()
+        )
+        return _color_list_from_variants(variants)
 
 class ProductSerializer(serializers.ModelSerializer):
     category = serializers.PrimaryKeyRelatedField(queryset=CategoryModel.objects.all())
@@ -347,12 +402,13 @@ class ProductSerializer(serializers.ModelSerializer):
         child=serializers.IntegerField(min_value=1), required=False, write_only=True
     )
     variants = VariantWriteSerializer(many=True, required=False)
+    is_available = serializers.BooleanField(required=True)
 
     class Meta:
         model = ProductModel
         fields = [
             "id", "title", "slug", "description", "category", "images",
-            "remove_image_ids", "variants",
+            "remove_image_ids", "variants",'is_available',
         ]
         read_only_fields = ["id", "slug"]
         extra_kwargs = {"description": {"required": False}}
@@ -375,6 +431,7 @@ class ProductSerializer(serializers.ModelSerializer):
             "images",
             "remove_image_ids",
             "variants",
+            "is_available"
         }
     )
 
@@ -421,6 +478,13 @@ class ProductSerializer(serializers.ModelSerializer):
         combinations = set()
         for item in variants:
             assignments = item.get("attributes", {})
+            if not assignments:
+                raise serializers.ValidationError(
+                    "Variant attributes cannot be blank."
+                )
+            color = item.get("color", {})
+            if not color:
+                raise serializers.ValidationError("Variant color cannot be blank.")
             self._validate_assignments(assignments, field="variants")
             combination = tuple(sorted(
                 (key.strip(), value.strip())
@@ -514,6 +578,8 @@ class ProductSerializer(serializers.ModelSerializer):
                 VariantAttributeModel.objects.create(
                     variant=variant, attribute_value=value
                 )
+            color = item.pop("color", None)
+            ColorVariantModel.objects.create(variant=variant, color_id=color)
         omitted = set(existing) - retained
         if omitted:
             VariantModel.objects.filter(pk__in=omitted).delete()
@@ -527,6 +593,7 @@ class ProductSerializer(serializers.ModelSerializer):
         first_variant = dict(variants[0])
         first_variant.pop("attributes", None)
         first_variant.pop("id", None)
+        first_variant.pop("color", None)
         product = ProductModel.objects.create_with_first_variant(
             variant_data=first_variant,
             **validated_data,
@@ -568,14 +635,20 @@ AllProductSerializer = ProductDetailSerializer
 JSONListField = serializers.ListField
 
 
+
 class ProductCreateSerializer(ProductSerializer):
-    variants = VariantFieldsSerializer(many=True, required=False)
+    variants = VariantFieldsSerializer(many=True, required=True)
     allowed_input_fields = frozenset({
-        "title", "description", "category", "images", "variants",
+        "title", "description", "category", "images", "variants", "is_available"
     })
 
     class Meta(ProductSerializer.Meta):
         fields = [
             "id", "title", "slug", "description", "category", "images",
-            "variants",
+            "variants", "is_available"
         ]
+
+class ColorSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ColorModel
+        fields = ["id","value","label","hex"]

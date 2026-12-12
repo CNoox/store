@@ -6,6 +6,7 @@ from .views import (
     AttributeKeyView,
     AttributeValueView,
     AttributeValuesView,
+    ColorView,
 )
 
 app_name = 'product'
@@ -26,4 +27,5 @@ urlpatterns = [
         'patch': 'partial_update',
         'delete': 'destroy',
     })),
+    path('color/', ColorView.as_view({'get': 'list'})),
 ]

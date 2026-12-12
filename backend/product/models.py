@@ -124,6 +124,21 @@ class CategoryModel(models.Model):
 def product_image_path(instance, filename):
     return f"products/{instance.product_id}/{filename}"
 
+class ColorModel(models.Model):
+    value = models.CharField(max_length=100, unique=True)
+    label = models.CharField(max_length=100, unique=True)
+    hex = models.CharField(max_length=100, unique=True)
+
+    def __str__(self):
+        return f"{self.value} ({self.label})"
+
+
+class ColorVariantModel(models.Model):
+    color = models.ForeignKey(ColorModel, on_delete=models.CASCADE, related_name="variants")
+    variant = models.ForeignKey("VariantModel", on_delete=models.CASCADE, related_name="colors")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["color", "variant"], name="unique color & variant")]
 
 class AttributeModel(models.Model):
     key = models.CharField(max_length=100, unique=True)
@@ -225,6 +240,7 @@ class ProductModel(models.Model):
         on_delete=models.PROTECT,
         related_name="products",
     )
+    is_available = models.BooleanField(default=False)
     objects = ProductQuerySet.as_manager()
 
     class Meta:
@@ -242,17 +258,6 @@ class ProductModel(models.Model):
         if "variants" in getattr(self, "_prefetched_objects_cache", {}):
             return sum(variant.stock for variant in self._prefetched_objects_cache["variants"])
         return self.variants.aggregate(total=models.Sum("stock"))["total"] or 0
-
-    @property
-    def is_available(self):
-        if not self.pk:
-            return False
-        if "variants" in getattr(self, "_prefetched_objects_cache", {}):
-            return any(
-                variant.stock > 0
-                for variant in self._prefetched_objects_cache["variants"]
-            )
-        return self.variants.filter(stock__gt=0).exists()
 
     def save(self, *args, **kwargs):
         if not self.slug:

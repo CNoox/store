@@ -22,7 +22,7 @@ from paginator import paginate
 from django.db.models import Q, Value
 from django.db.models.functions import Concat
 from rest_framework.exceptions import NotFound
-from rest_framework.parsers import MultiPartParser, FormParser
+from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 
 # Create your views here.
 
@@ -166,6 +166,7 @@ class ProfileView(viewsets.ViewSet):
     http_method_names = ['get', 'patch']
     permission_classes = [IsAuthenticated]
     queryset = UserModel.objects.all().order_by('id').select_related('profile')
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     @extend_schema(responses={200: ProfleUserSerializer})
     def list(self, request):

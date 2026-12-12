@@ -33,6 +33,7 @@ from .models import (
     AttributeValueModel,
     VariantModel,
     VariantAttributeModel,
+    ColorVariantModel, ColorModel,
 )
 from .serializer import (
     AllProductSerializer,
@@ -45,7 +46,7 @@ from .serializer import (
     AttributeKeyReadSerializer,
     AttributeValuesReadSerializer,
     AttributeKeySerializer,
-    AttributeValueManagementSerializer,
+    AttributeValueManagementSerializer, ColorSerializer,
 )
 from .schemas.response import (
     GET_PRODUCTS_RESPONSE,
@@ -69,6 +70,7 @@ from .schemas.response import (
     POST_ATTRIBUTE_VALUE_RESPONSE,
     UPDATE_ATTRIBUTE_VALUE_RESPONSE,
     DELETE_ATTRIBUTE_VALUE_RESPONSE,
+    GET_COLOR_RESPONSE
 )
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from django.http import JsonResponse
@@ -172,6 +174,12 @@ class ProductView(viewsets.ViewSet):
                 queryset=VariantAttributeModel.objects.select_related(
                     "attribute_value__attribute"
                 ).order_by("pk"),
+            ),
+            Prefetch(
+                "colors",
+                queryset=ColorVariantModel.objects.select_related(
+                    "color"
+                ).order_by("pk"),
             )
         )
         return queryset.prefetch_related(
@@ -181,7 +189,14 @@ class ProductView(viewsets.ViewSet):
                 to_attr="card_images",
             ),
             Prefetch("variants", queryset=variants),
-        ).order_by("-id")
+        ).order_by("-id").order_by(
+            Case(
+                When(
+                    is_available=False,
+                    then=Value(1)),
+                default=Value(0),
+                output_field=IntegerField()),
+            "-id")
 
     def get_queryset(self):
         variants = VariantModel.objects.order_by("pk").prefetch_related(
@@ -223,7 +238,8 @@ class ProductView(viewsets.ViewSet):
     )
     def list(self, request):
         queryset = self.get_list_queryset()
-
+        if not request.user.is_superuser:
+            queryset = queryset.filter(is_available=True)
         search = request.query_params.get('search')
         category = request.query_params.get('category')
         min_price = request.query_params.get('min_price')
@@ -271,14 +287,11 @@ class ProductView(viewsets.ViewSet):
             if key in ["page", "page_size", "sort", "search", "min_price", "max_price", "category"]:
                 continue
             attribute_query = Q(pk__in=[])
-            print(key, values)
-            print(attribute_query)
             for value in values:
                 attribute_query |= Q(
                     variants__attributes__attribute_value__attribute__key__iexact=key,
                     variants__attributes__attribute_value__value=value,
                 )
-            print(attribute_query)
             queryset = queryset.filter(attribute_query)
 
         queryset = queryset.distinct()
@@ -619,3 +632,13 @@ class AttributeValueView(viewsets.ViewSet):
             {'message': 'Attribute value was deleted.'},
             status=status.HTTP_204_NO_CONTENT,
         )
+
+class ColorView(viewsets.ViewSet):
+    http_method_names = ['get']
+    def get_queryset(self):
+        return ColorModel.objects.all()
+    @extend_schema(tags=["color"],responses=GET_COLOR_RESPONSE)
+    def list(self, request):
+        queryset = self.get_queryset()
+        serializer = ColorSerializer(queryset, many=True)
+        return Response(serializer.data)

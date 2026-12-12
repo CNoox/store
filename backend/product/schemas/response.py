@@ -8,6 +8,7 @@ from product.serializer import (
     AttributeKeySerializer,
     AttributeValueManagementSerializer,
     ProductPaginationSerializer,
+    ColorSerializer,
 )
 from account.serializer import SCHErrorResponseSerializer, SCHMessageSerializer
 
@@ -39,3 +40,4 @@ DELETE_ATTRIBUTE_RESPONSE = {204: SCHMessageSerializer, 404: SCHErrorResponseSer
 POST_ATTRIBUTE_VALUE_RESPONSE = {201: AttributeValueManagementSerializer, 400: SCHErrorResponseSerializer}
 UPDATE_ATTRIBUTE_VALUE_RESPONSE = {200: AttributeValueManagementSerializer, 400: SCHErrorResponseSerializer, 404: SCHErrorResponseSerializer}
 DELETE_ATTRIBUTE_VALUE_RESPONSE = {204: SCHMessageSerializer, 404: SCHErrorResponseSerializer}
+GET_COLOR_RESPONSE = {200: ColorSerializer(many=True)}

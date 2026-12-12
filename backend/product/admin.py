@@ -11,6 +11,7 @@ from .models import (
     ProductModel,
     VariantAttributeModel,
     VariantModel,
+    ColorModel
 )
 
 
@@ -49,3 +50,4 @@ admin.site.register(ProductImageModel)
 admin.site.register(AttributeModel)
 admin.site.register(AttributeValueModel)
 admin.site.register(VariantAttributeModel)
+admin.site.register(ColorModel)

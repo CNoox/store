@@ -81,12 +81,17 @@ class ProfleUserSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         profile_data = validated_data.pop('profile', {})
         instance.phone_number = validated_data.get('phone_number', instance.phone_number)
+        if not hasattr(instance, 'profile'):
+            ProfileModel.objects.create(**profile_data,user_id=instance.id)
+            instance.save()
+            instance.refresh_from_db()
+            return instance
         profile = instance.profile
         profile.first_name = profile_data.get('first_name', profile.first_name)
         profile.last_name = profile_data.get('last_name', profile.last_name)
         profile.avatar = profile_data.get('avatar', profile.avatar)
         instance.save()
-        instance.profile.save()
+        profile.save()
         return instance
 
     def validate_avatar(self, avatar):
