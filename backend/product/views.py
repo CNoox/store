@@ -229,8 +229,6 @@ class ProductView(viewsets.ViewSet):
             OpenApiParameter('category', str, description='**فیلتر بر اساس دسته‌بندی**'),
             OpenApiParameter('page', str, description='**رفتن به شماره صفحه**'),
             OpenApiParameter('page_size', str, description='**تنظیم کردن سایز صفحه**'),
-            OpenApiParameter('رنگ', str, description='**فیلتر داینامیک(رنگ)**'),
-            OpenApiParameter('جنس', str, description='**فیلتر داینامیک(جنس)**'),
             OpenApiParameter('min_price', int, description='**حداقل قیمت**'),
             OpenApiParameter('max_price', int, description='**حداکثر قیمت**'),
             OpenApiParameter('sort', str, description='**مرتب سازی بر اساس آپشن ها**'),
