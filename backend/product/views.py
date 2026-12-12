@@ -236,8 +236,8 @@ class ProductView(viewsets.ViewSet):
     )
     def list(self, request):
         queryset = self.get_list_queryset()
-        if not request.user.is_superuser:
-            queryset = queryset.filter(is_available=True)
+        # if not request.user.is_superuser:
+        #     queryset = queryset.filter(is_available=True)
         search = request.query_params.get('search')
         category = request.query_params.get('category')
         min_price = request.query_params.get('min_price')
