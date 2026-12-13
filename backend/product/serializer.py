@@ -343,6 +343,8 @@ class VariantReadSerializer(serializers.ModelSerializer):
             "colors", obj.colors.all()
         )
         colors = colors.first()
+        if not colors:
+            return None
         value = colors.color.value
         label = colors.color.label or colors.color.value
         hex_color = colors.color.hex
