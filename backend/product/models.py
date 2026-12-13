@@ -240,7 +240,7 @@ class ProductModel(models.Model):
         on_delete=models.PROTECT,
         related_name="products",
     )
-    is_available = models.BooleanField(default=False)
+    is_available = models.BooleanField(default=True)
     objects = ProductQuerySet.as_manager()
 
     class Meta:
