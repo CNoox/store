@@ -13,6 +13,7 @@ from product.models import (
     AttributeModel,
     AttributeValueModel,
     CategoryModel,
+    ColorModel,
     ProductImageModel,
     ProductModel,
     VariantAttributeModel,
@@ -135,6 +136,123 @@ class ProductEndpointTests(TestCase):
         output = BytesIO()
         image.save(output, format="PNG")
         return SimpleUploadedFile(name, output.getvalue(), content_type="image/png")
+
+    def test_multipart_post_parses_bracketed_variants_and_multiple_images(self):
+        blue = ColorModel.objects.create(value="blue", label="Blue", hex="#0000ff")
+        red = ColorModel.objects.create(value="red", label="Red", hex="#ff0000")
+        for key, value in (
+            ("Memory", "96 GB"),
+            ("Processor cores", "12 cores"),
+            ("Body material", "Magnesium alloy"),
+        ):
+            attribute = AttributeModel.objects.create(key=key)
+            AttributeValueModel.objects.create(
+                attribute=attribute, value=value, label=value
+            )
+        response = self.client.post(
+            "/api/product/",
+            {
+                "title": "Multipart Product",
+                "description": "Multipart description",
+                "category": str(self.category.pk),
+                "is_available": "false",
+                "variants[0][stock]": "42",
+                "variants[0][base_price]": "39742492",
+                "variants[0][discounted_price]": "34615867",
+                "variants[0][attributes][Memory]": "96 GB",
+                "variants[0][attributes][Processor cores]": "12 cores",
+                "variants[0][attributes][Body material]": "Magnesium alloy",
+                "variants[0][color]": str(blue.pk),
+                "variants[1][stock]": "37",
+                "variants[1][base_price]": "177186165",
+                "variants[1][discounted_price]": "153190595",
+                "variants[1][attributes][Memory]": "96 GB",
+                "variants[1][attributes][Body material]": "Magnesium alloy",
+                "variants[1][color]": str(red.pk),
+                "images": [self.make_png("front.png"), self.make_png("back.png")],
+            },
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        product = ProductModel.objects.get(title="Multipart Product")
+        self.assertFalse(product.is_available)
+        self.assertEqual(product.variants.count(), 2)
+        self.assertEqual(
+            list(product.variants.order_by("stock").values_list("stock", flat=True)),
+            [37, 42],
+        )
+        variants_by_stock = {
+            variant.stock: variant
+            for variant in product.variants.prefetch_related(
+                "attributes__attribute_value__attribute", "colors"
+            )
+        }
+        attributes = {
+            assignment.attribute_value.attribute.key: assignment.attribute_value.value
+            for assignment in variants_by_stock[42].attributes.all()
+        }
+        self.assertEqual(
+            attributes,
+            {
+                "Memory": "96 GB",
+                "Processor cores": "12 cores",
+                "Body material": "Magnesium alloy",
+            },
+        )
+        self.assertEqual(variants_by_stock[42].colors.get().color_id, blue.pk)
+        self.assertEqual(product.images.count(), 2)
+
+    def test_multipart_patch_parses_bracketed_variant_and_image(self):
+        blue = ColorModel.objects.create(value="blue", label="Blue", hex="#0000ff")
+        product = self.create_product(
+            "Multipart Patch Product", [{"base_price": 100, "stock": 2}]
+        )
+        response = self.client.patch(
+            f"/api/product/{product.pk}/",
+            {
+                "description": "Updated with multipart",
+                "is_available": "false",
+                "variants[0][stock]": "9",
+                "variants[0][base_price]": "150",
+                "variants[0][attributes][size]": "L",
+                "variants[0][attributes][material]": "cotton",
+                "variants[0][color]": str(blue.pk),
+                "images": [self.make_png("updated.png")],
+            },
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        product.refresh_from_db()
+        self.assertEqual(product.description, "Updated with multipart")
+        self.assertFalse(product.is_available)
+        self.assertEqual(product.variants.count(), 1)
+        self.assertEqual(product.variants.get().stock, 9)
+        self.assertEqual(product.variants.get().colors.get().color_id, blue.pk)
+        self.assertEqual(product.images.count(), 1)
+
+    def test_json_post_still_accepts_nested_variants(self):
+        blue = ColorModel.objects.create(value="blue", label="Blue", hex="#0000ff")
+        response = self.client.post(
+            "/api/product/",
+            {
+                "title": "JSON Product",
+                "description": "JSON description",
+                "category": self.category.pk,
+                "is_available": True,
+                "variants": [{
+                    "base_price": "100.00",
+                    "stock": 2,
+                    "attributes": {"size": "S", "material": "cotton"},
+                    "color": blue.pk,
+                }],
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertTrue(ProductModel.objects.get(title="JSON Product").is_available)
 
     def test_create_and_exact_list_detail_contract(self):
         response = self.client.post(

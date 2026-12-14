@@ -72,8 +72,9 @@ from .schemas.response import (
     DELETE_ATTRIBUTE_VALUE_RESPONSE,
     GET_COLOR_RESPONSE
 )
-from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
+from rest_framework.parsers import FormParser, JSONParser
 from django.http import JsonResponse
+from .parsers import ProductMultipartParser
 
 
 class AttributeKeyPermission(permissions.BasePermission):
@@ -111,7 +112,7 @@ class ProductWritePermission(permissions.BasePermission):
 class ProductView(viewsets.ViewSet):
     permission_classes = [ProductWritePermission]
     http_method_names = ['get', 'post', 'patch', 'delete']
-    parser_classes = [MultiPartParser, FormParser, JSONParser]
+    parser_classes = [ProductMultipartParser, FormParser, JSONParser]
 
     def _annotate_product_sales(self, queryset):
         available = VariantModel.objects.filter(
