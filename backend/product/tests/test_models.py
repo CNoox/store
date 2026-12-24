@@ -1,12 +1,16 @@
 from decimal import Decimal
 
+from django.contrib import admin
 from django.core.exceptions import ValidationError
 from django.test import TestCase
 
+from product.admin import ProductAdmin
 from product.models import (
     AttributeModel,
     AttributeValueModel,
     CategoryModel,
+    ColorModel,
+    MAX_STOCK,
     ProductModel,
     VariantAttributeModel,
     VariantModel,
@@ -24,17 +28,39 @@ class ProductVariantModelTests(TestCase):
         self.black = AttributeValueModel.objects.create(
             attribute=self.color, value="black"
         )
+        self.colors = [
+            ColorModel.objects.create(
+                value=f"test-color-{index}",
+                label=f"Test Color {index}",
+                hex=f"#{index:06x}",
+            )
+            for index in range(10)
+        ]
 
     def create_product(self, title="Laptop", variants=None):
         variants = variants or [{"base_price": 100, "stock": 1}]
+        prepared = []
+        for data in variants:
+            data = dict(data)
+            attributes = data.pop("attributes", [self.material_value])
+            if not attributes:
+                attributes = [self.material_value]
+            prepared.append((data, attributes))
         product = ProductModel.objects.create_with_first_variant(
             title=title,
             description="Description",
             category=self.category,
-            variant_data=variants[0],
+            variant_data=prepared[0][0],
+            variant_attributes=prepared[0][1],
+            color=self.colors[0],
         )
-        for data in variants[1:]:
-            VariantModel.objects.create(product=product, **data)
+        for index, (data, attributes) in enumerate(prepared[1:], start=1):
+            VariantModel.objects.create_complete(
+                product=product,
+                variant_attributes=attributes,
+                color=self.colors[index],
+                **data,
+            )
         return product
 
     def test_product_stores_no_sales_fields(self):
@@ -54,8 +80,27 @@ class ProductVariantModelTests(TestCase):
                 description="Description",
                 category=self.category,
                 variant_data={"base_price": 0, "stock": 1},
+                variant_attributes=[self.material_value],
+                color=self.colors[0],
             )
         self.assertFalse(ProductModel.objects.filter(title="Invalid Variant").exists())
+
+    def test_variant_creation_managers_allow_missing_color_and_attributes(self):
+        product = ProductModel.objects.create_with_first_variant(
+            title="Unconfigured variants",
+            description="Description",
+            category=self.category,
+            variant_data={"base_price": 100, "stock": 1},
+        )
+        second = VariantModel.objects.create_complete(
+            product=product,
+            base_price=200,
+            stock=2,
+        )
+
+        for variant in product.variants.order_by("pk"):
+            self.assertFalse(variant.attributes.exists())
+            self.assertFalse(variant.colors.exists())
 
     def test_creates_single_and_multiple_variants_with_decimal_sales_data(self):
         one = self.create_product()
@@ -88,6 +133,17 @@ class ProductVariantModelTests(TestCase):
             VariantModel(
                 product=product, base_price=100, stock=-1
             ).full_clean()
+
+    def test_stock_above_database_integer_range_is_rejected(self):
+        product = self.create_product()
+        with self.assertRaises(ValidationError):
+            VariantModel(
+                product=product, base_price=100, stock=MAX_STOCK + 1
+            ).full_clean()
+
+    def test_product_admin_cannot_bypass_complete_creation_path(self):
+        product_admin = ProductAdmin(ProductModel, admin.site)
+        self.assertFalse(product_admin.has_add_permission(None))
 
     def test_last_variant_cannot_be_deleted(self):
         product = self.create_product()
@@ -131,9 +187,6 @@ class ProductVariantModelTests(TestCase):
         product = self.create_product()
         variant = product.variants.get()
         VariantAttributeModel.objects.create(
-            variant=variant, attribute_value=self.material_value
-        )
-        VariantAttributeModel.objects.create(
             variant=variant, attribute_value=self.black
         )
         self.assertEqual(variant.attributes.count(), 2)
@@ -141,6 +194,6 @@ class ProductVariantModelTests(TestCase):
     def test_attribute_assignments_remain_attached_to_variants(self):
         product = self.create_product()
         assignment = VariantAttributeModel.objects.create(
-            variant=product.variants.get(), attribute_value=self.material_value
+            variant=product.variants.get(), attribute_value=self.black
         )
         self.assertEqual(assignment.variant.product, product)

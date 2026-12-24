@@ -33,7 +33,7 @@ class UserListSerializer(serializers.ModelSerializer):
     id = serializers.IntegerField(read_only=True)
     first_name = serializers.CharField(source='profile.first_name')
     last_name = serializers.CharField(source='profile.last_name')
-    avatar = serializers.SerializerMethodField()
+    avatar = serializers.ImageField(source='profile.avatar',required=False)
     is_active = serializers.BooleanField()
     class Meta:
         model = UserModel
@@ -45,13 +45,6 @@ class UserListSerializer(serializers.ModelSerializer):
                   'updated_at'
                   ]
 
-    def get_avatar(self, obj):
-        profile = getattr(obj, 'profile', None)
-
-        if not profile or not profile.avatar:
-            return None
-
-        return profile.avatar.url
     def update(self, instance, validated_data):
         instance.is_active = validated_data.get('is_active', instance.is_active)
         instance.save()

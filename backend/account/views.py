@@ -142,7 +142,7 @@ class UserListView(viewsets.ViewSet):
             )
         paginator = paginate()
         page = paginator.paginate_queryset(queryset, request)
-        serializer = UserListSerializer(instance=page, many=True)
+        serializer = UserListSerializer(instance=page, many=True, context={"request": request})
         return paginator.get_paginated_response(serializer.data)
     @extend_schema(
         request=IsactiveSerializer,description='**نکته! نمیشه ادمین سایت یه ادمین دیگه یا خودشو بن کنه**'
@@ -155,7 +155,7 @@ class UserListView(viewsets.ViewSet):
             raise PermissionDenied('You can\'t edit superuser members.')
         if not queryset:
             raise NotFound('User not found.')
-        serializer = UserListSerializer(instance=queryset,data=request.data, partial=True)
+        serializer = UserListSerializer(instance=queryset,data=request.data, partial=True, context={"request": request})
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return Response(serializer.data,status=status.HTTP_200_OK)
@@ -172,7 +172,7 @@ class ProfileView(viewsets.ViewSet):
     def list(self, request):
         user_id = request.user.id
         queryset = self.queryset.filter(pk=user_id).first()
-        serializer = ProfleUserSerializer(instance=queryset)
+        serializer = ProfleUserSerializer(instance=queryset, context={"request": request})
         return Response(serializer.data, status=status.HTTP_200_OK)
 
     @extend_schema(request=ProfleUserSerializer, responses={200: ProfleUserSerializer})

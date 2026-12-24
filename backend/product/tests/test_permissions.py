@@ -6,6 +6,7 @@ from product.models import (
     AttributeModel,
     AttributeValueModel,
     CategoryModel,
+    ColorModel,
     ProductModel,
     VariantAttributeModel,
 )
@@ -80,6 +81,9 @@ class AttributePermissionTests(TestCase):
     def test_website_admin_can_create_product_using_existing_key_and_new_value(self):
         category = CategoryModel.objects.create(name="Admin Products")
         color = AttributeModel.objects.create(key="color")
+        navy = ColorModel.objects.create(
+            value="navy", label="Navy", hex="#000080"
+        )
         self.client.force_authenticate(self.website_admin)
         response = self.client.post(
             "/api/product/",
@@ -87,10 +91,12 @@ class AttributePermissionTests(TestCase):
                 "title": "Staff Product",
                 "description": "Created by a website admin",
                 "category": category.pk,
+                "is_available": True,
                 "variants": [{
                     "base_price": 100,
                     "stock": 2,
                     "attributes": {"color": "navy"},
+                    "color": navy.pk,
                 }],
             },
             format="json",
@@ -153,15 +159,16 @@ class AttributePermissionTests(TestCase):
             value="metal",
         )
         category = CategoryModel.objects.create(name="Type Safety")
+        color = ColorModel.objects.create(
+            value="black", label="Black", hex="#000000"
+        )
         product = ProductModel.objects.create_with_first_variant(
             title="Type Safety Product",
             description="Test",
             category=category,
             variant_data={"base_price": 10, "stock": 1},
-        )
-        VariantAttributeModel.objects.create(
-            variant=product.variants.get(),
-            attribute_value=value,
+            variant_attributes=[value],
+            color=color,
         )
         self.client.force_authenticate(self.superuser)
         key_delete = self.client.delete(

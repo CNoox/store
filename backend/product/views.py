@@ -8,7 +8,6 @@ from drf_spectacular.utils import extend_schema, OpenApiParameter
 from django.db.models import (
     Case,
     DecimalField,
-    Exists,
     F,
     IntegerField,
     OuterRef,
@@ -114,7 +113,14 @@ class ProductView(viewsets.ViewSet):
     http_method_names = ['get', 'post', 'patch', 'delete']
     parser_classes = [ProductMultipartParser, FormParser, JSONParser]
 
-    def _annotate_product_sales(self, queryset):
+    def _annotate_product_sales(
+        self,
+        queryset,
+        *,
+        include_list_prices=False,
+        include_effective_price=False,
+        include_max_price=False,
+    ):
         available = VariantModel.objects.filter(
             product_id=OuterRef("pk"), stock__gt=0
         ).annotate(
@@ -131,44 +137,52 @@ class ProductView(viewsets.ViewSet):
             .annotate(total=Sum("stock"))
             .values("total")[:1]
         )
-        minimum_available_price = (
-            available.order_by("effective_price", "pk")
-            .values("effective_price")[:1]
-        )
-        return queryset.annotate(
+        queryset = queryset.annotate(
             total_stock=Coalesce(
                 Subquery(total_stock, output_field=IntegerField()),
                 Value(0),
                 output_field=IntegerField(),
             ),
-            has_available_variants=Exists(available),
-            list_effective_price=Subquery(
-                minimum_available_price,
-                output_field=DecimalField(max_digits=15, decimal_places=2),
-            ),
-            list_base_price=Subquery(
-                available.order_by("effective_price", "pk").values("base_price")[:1],
-                output_field=DecimalField(max_digits=15, decimal_places=2),
-            ),
-            list_discounted_price=Subquery(
-                available.order_by("effective_price", "pk")
-                .values("discounted_price")[:1],
-                output_field=DecimalField(max_digits=15, decimal_places=2),
-            ),
-            min_available_effective_price=Subquery(
+        )
+        if include_list_prices:
+            queryset = queryset.annotate(
+                list_base_price=Subquery(
+                    available.order_by("effective_price", "pk").values("base_price")[:1],
+                    output_field=DecimalField(max_digits=15, decimal_places=2),
+                ),
+                list_discounted_price=Subquery(
+                    available.order_by("effective_price", "pk")
+                    .values("discounted_price")[:1],
+                    output_field=DecimalField(max_digits=15, decimal_places=2),
+                ),
+            )
+
+        aliases = {}
+        if include_effective_price:
+            aliases["list_effective_price"] = Subquery(
                 available.order_by("effective_price", "pk")
                 .values("effective_price")[:1],
                 output_field=DecimalField(max_digits=15, decimal_places=2),
-            ),
-            max_available_effective_price=Subquery(
+            )
+        if include_max_price:
+            aliases["max_available_effective_price"] = Subquery(
                 available.order_by("-effective_price", "pk")
                 .values("effective_price")[:1],
                 output_field=DecimalField(max_digits=15, decimal_places=2),
-            ),
-        )
+            )
+        if aliases:
+            queryset = queryset.alias(**aliases)
+        return queryset
 
-    def get_list_queryset(self):
-        queryset = self._annotate_product_sales(ProductModel.objects.select_related("category"))
+    def get_list_queryset(
+        self, *, include_effective_price=False, include_max_price=False
+    ):
+        queryset = self._annotate_product_sales(
+            ProductModel.objects.select_related("category"),
+            include_list_prices=True,
+            include_effective_price=include_effective_price,
+            include_max_price=include_max_price,
+        )
         variants = VariantModel.objects.order_by("pk").prefetch_related(
             Prefetch(
                 "attributes",
@@ -186,11 +200,12 @@ class ProductView(viewsets.ViewSet):
         return queryset.prefetch_related(
             Prefetch(
                 "images",
-                queryset=ProductImageModel.objects.order_by("pk"),
-                to_attr="card_images",
+                queryset=ProductImageModel.objects.select_related("product").only(
+                    "id", "image", "alt", "product_id", "product__title"
+                ).order_by("pk"),
             ),
             Prefetch("variants", queryset=variants),
-        ).order_by("-id").order_by(
+        ).order_by(
             Case(
                 When(
                     is_available=False,
@@ -206,13 +221,24 @@ class ProductView(viewsets.ViewSet):
                 queryset=VariantAttributeModel.objects.select_related(
                     "attribute_value__attribute"
                 ).order_by("pk"),
-            )
+            ),
+            Prefetch(
+                "colors",
+                queryset=ColorVariantModel.objects.select_related(
+                    "color"
+                ).order_by("pk"),
+            ),
         )
         queryset = self._annotate_product_sales(
             ProductModel.objects.select_related("category")
         )
         return queryset.prefetch_related(
-            "images",
+            Prefetch(
+                "images",
+                queryset=ProductImageModel.objects.select_related("product").only(
+                    "id", "image", "alt", "product_id", "product__title"
+                ),
+            ),
             Prefetch("variants", queryset=variants),
         ).order_by("-id")
 
@@ -236,14 +262,19 @@ class ProductView(viewsets.ViewSet):
         ],
     )
     def list(self, request):
-        queryset = self.get_list_queryset()
-        # if not request.user.is_superuser:
-        #     queryset = queryset.filter(is_available=True)
         search = request.query_params.get('search')
         category = request.query_params.get('category')
         min_price = request.query_params.get('min_price')
         max_price = request.query_params.get('max_price')
         sort = request.query_params.get('sort')
+        queryset = self.get_list_queryset(
+            include_effective_price=bool(min_price)
+            or sort in ('price_asc', 'price_desc'),
+            include_max_price=bool(max_price),
+        )
+        # if not request.user.is_superuser:
+        #     queryset = queryset.filter(is_available=True)
+        has_attribute_filter = False
 
         if search:
             queryset = queryset.filter(title__icontains=search)
@@ -261,7 +292,7 @@ class ProductView(viewsets.ViewSet):
                 raise ValidationError({"min_price": "Must be a non-negative integer."})
             if min_price < 0:
                 raise ValidationError({"min_price": "Must be a non-negative integer."})
-            queryset = queryset.filter(min_available_effective_price__gte=min_price)
+            queryset = queryset.filter(list_effective_price__gte=min_price)
 
         if max_price:
             try:
@@ -285,6 +316,7 @@ class ProductView(viewsets.ViewSet):
         for key, values in self.request.query_params.lists():
             if key in ["page", "page_size", "sort", "search", "min_price", "max_price", "category"]:
                 continue
+            has_attribute_filter = True
             attribute_query = Q(pk__in=[])
             for value in values:
                 attribute_query |= Q(
@@ -293,7 +325,8 @@ class ProductView(viewsets.ViewSet):
                 )
             queryset = queryset.filter(attribute_query)
 
-        queryset = queryset.distinct()
+        if has_attribute_filter:
+            queryset = queryset.distinct()
 
         paginator = paginate()
         page = paginator.paginate_queryset(queryset, request)
@@ -313,7 +346,6 @@ class ProductView(viewsets.ViewSet):
         )
 
     @extend_schema(request=ProductCreateSerializer, responses=POST_PRODUCT_RESPONSE)
-    @transaction.atomic
     def create(self, request):
         serializer = ProductCreateSerializer(
             data=request.data, context={'request': request}
@@ -328,7 +360,6 @@ class ProductView(viewsets.ViewSet):
         )
 
     @extend_schema(request=ProductSerializer, responses=UPDATE_PRODUCT_RESPONSE)
-    @transaction.atomic
     def partial_update(self, request, pk=None):
         product = self.get_queryset().filter(pk=pk).first()
 
@@ -498,13 +529,12 @@ class AttributeValuesView(APIView):
         },
     )
     def get(self, request):
-        attribute = ((
-            AttributeModel.objects.all()
-            .prefetch_related(
-                Prefetch(
-                    "values",
-                    queryset=AttributeValueModel.objects.order_by("value", "pk").only("value","label")),
-                )
+        attributes = AttributeModel.objects.all().prefetch_related(
+            Prefetch(
+                "values",
+                queryset=AttributeValueModel.objects.order_by("value", "pk").only(
+                    "value", "label", "attribute_id"
+                ),
             )
         )
         file = [
@@ -520,7 +550,7 @@ class AttributeValuesView(APIView):
                     for value in attribute.values.all()
                 ]
             }
-            for attribute in attribute
+            for attribute in attributes
         ]
         paginator = paginate()
         paginated_file = paginator.paginate_queryset(file, request)

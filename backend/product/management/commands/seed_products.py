@@ -1,3 +1,4 @@
+import hashlib
 import random
 from collections import Counter
 from decimal import Decimal
@@ -10,6 +11,7 @@ from product.models import (
     AttributeModel,
     AttributeValueModel,
     CategoryModel,
+    ColorModel,
     ProductModel,
     VariantAttributeModel,
     VariantModel,
@@ -170,6 +172,9 @@ class Command(BaseCommand):
             self.counts["categories"] += int(created)
 
         _, color_values = self._ensure_attribute("Color", COLOR_VALUES)
+        colors = {
+            value.pk: self._ensure_color(value.value) for value in color_values
+        }
 
         for category_index in range(product_count):
             category_data = CATEGORY_DATA[category_index % len(CATEGORY_DATA)]
@@ -218,19 +223,15 @@ class Command(BaseCommand):
                     variant_data=self._variant_sales(
                         category_data, product_index, first_variant_index
                     ),
+                    variant_attributes=(first_color, first_variable, *fixed_values),
+                    color=colors[first_color.pk],
                     title=title,
                     description=f"{SEED_DESCRIPTION_PREFIX}{description}",
                     category=category,
                     slug=slugify(title),
                 )
                 self.counts["products"] += 1
-                variant = product.variants.get()
-                for value in (first_color, first_variable, *fixed_values):
-                    VariantAttributeModel.objects.create(
-                        variant=variant,
-                        attribute_value=value,
-                    )
-                    self.counts["variant_assignments"] += 1
+                self.counts["variant_assignments"] += 2 + len(fixed_values)
                 self.counts["variants"] += 1
                 first_variant_index = 1
 
@@ -306,6 +307,17 @@ class Command(BaseCommand):
             self.counts["attribute_values"] += int(value_created)
         return attribute, attribute_values
 
+    def _ensure_color(self, value):
+        digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:6]
+        color, _ = ColorModel.objects.get_or_create(
+            value=value,
+            defaults={
+                "label": value,
+                "hex": f"#{digest}",
+            },
+        )
+        return color
+
     def _ensure_variant(
         self,
         product,
@@ -336,17 +348,14 @@ class Command(BaseCommand):
             if existing_signature == signature:
                 return
 
-        variant = VariantModel.objects.create(
+        VariantModel.objects.create_complete(
             product=product,
+            variant_attributes=(color_value, variable_value, *fixed_values),
+            color=self._ensure_color(color_value.value),
             **self._variant_sales(category_data, product_index, variant_index),
         )
         self.counts["variants"] += 1
-        for attribute_value in (color_value, variable_value, *fixed_values):
-            VariantAttributeModel.objects.create(
-                variant=variant,
-                attribute_value=attribute_value,
-            )
-            self.counts["variant_assignments"] += 1
+        self.counts["variant_assignments"] += 2 + len(fixed_values)
 
     def _description(self, category_data, brand, product_index):
         descriptions = (

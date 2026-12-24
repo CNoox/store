@@ -24,3 +24,6 @@ resend
 # Bucket S3
 django-storages[s3]
 boto3
+
+# For celery-beat
+packaging

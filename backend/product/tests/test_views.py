@@ -5,6 +5,7 @@ import tempfile
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from PIL import Image
 from rest_framework.test import APIClient
 
@@ -71,29 +72,75 @@ class ProductEndpointTests(TestCase):
         self.red = AttributeValueModel.objects.create(
             attribute=self.color, value="red", label="Red"
         )
+        self.color_models = {}
+        for index, (value, label, hex_value) in enumerate(
+            (
+                ("blue", "Blue", "#0000ff"),
+                ("red", "Red", "#ff0000"),
+                ("green", "Green", "#008000"),
+                ("yellow", "Yellow", "#ffff00"),
+                ("black", "Black", "#000000"),
+                ("white", "White", "#ffffff"),
+            )
+        ):
+            self.color_models[value] = ColorModel.objects.create(
+                value=value, label=label, hex=hex_value
+            )
+        self.color_palette = list(self.color_models.values())
 
     def create_product(self, title, variants, category=None, with_material=True):
         variants = [dict(variant) for variant in variants]
-        first_variant = dict(variants[0])
-        first_attributes = first_variant.pop("attributes", [])
+        prepared = []
+        seen_combinations = set()
+        for index, data in enumerate(variants):
+            variant_data = dict(data)
+            attributes = list(variant_data.pop("attributes", []))
+            if with_material and self.cotton not in attributes:
+                attributes.append(self.cotton)
+            if not attributes:
+                attributes.append(self.cotton)
+            signature = tuple(
+                sorted((value.attribute_id, value.pk) for value in attributes)
+            )
+            matching_value = next(
+                (
+                    value.value
+                    for value in attributes
+                    if value.attribute_id == self.color.pk
+                    and value.value in self.color_models
+                ),
+                None,
+            )
+            preferred_color = (
+                self.color_models[matching_value]
+                if matching_value is not None
+                else self.color_palette[index % len(self.color_palette)]
+            )
+            candidate_colors = [preferred_color] + self.color_palette
+            color = next(
+                candidate
+                for candidate in candidate_colors
+                if (signature, candidate.pk) not in seen_combinations
+            )
+            seen_combinations.add((signature, color.pk))
+            prepared.append((variant_data, attributes, color))
+
+        first_variant, first_attributes, first_color = prepared[0]
         product = ProductModel.objects.create_with_first_variant(
             title=title,
             description=f"{title} description",
             category=category or self.category,
             variant_data=first_variant,
+            variant_attributes=first_attributes,
+            color=first_color,
         )
-        first = product.variants.get()
-        for value in (*first_attributes, *((self.cotton,) if with_material else ())):
-            VariantAttributeModel.objects.create(
-                variant=first, attribute_value=value
+        for variant_data, attributes, color in prepared[1:]:
+            VariantModel.objects.create_complete(
+                product=product,
+                variant_attributes=attributes,
+                color=color,
+                **variant_data,
             )
-        for variant_data in variants[1:]:
-            attributes = variant_data.pop("attributes", [])
-            variant = VariantModel.objects.create(product=product, **variant_data)
-            for value in (*attributes, *((self.cotton,) if with_material else ())):
-                VariantAttributeModel.objects.create(
-                    variant=variant, attribute_value=value
-                )
         return product
 
     def test_api_creation_without_variants_returns_clear_error(self):
@@ -138,8 +185,8 @@ class ProductEndpointTests(TestCase):
         return SimpleUploadedFile(name, output.getvalue(), content_type="image/png")
 
     def test_multipart_post_parses_bracketed_variants_and_multiple_images(self):
-        blue = ColorModel.objects.create(value="blue", label="Blue", hex="#0000ff")
-        red = ColorModel.objects.create(value="red", label="Red", hex="#ff0000")
+        blue = self.color_models["blue"]
+        red = self.color_models["red"]
         for key, value in (
             ("Memory", "96 GB"),
             ("Processor cores", "12 cores"),
@@ -204,7 +251,7 @@ class ProductEndpointTests(TestCase):
         self.assertEqual(product.images.count(), 2)
 
     def test_multipart_patch_parses_bracketed_variant_and_image(self):
-        blue = ColorModel.objects.create(value="blue", label="Blue", hex="#0000ff")
+        blue = self.color_models["blue"]
         product = self.create_product(
             "Multipart Patch Product", [{"base_price": 100, "stock": 2}]
         )
@@ -233,7 +280,7 @@ class ProductEndpointTests(TestCase):
         self.assertEqual(product.images.count(), 1)
 
     def test_json_post_still_accepts_nested_variants(self):
-        blue = ColorModel.objects.create(value="blue", label="Blue", hex="#0000ff")
+        blue = self.color_models["blue"]
         response = self.client.post(
             "/api/product/",
             {
@@ -254,6 +301,64 @@ class ProductEndpointTests(TestCase):
         self.assertEqual(response.status_code, 201, response.data)
         self.assertTrue(ProductModel.objects.get(title="JSON Product").is_available)
 
+    def test_json_post_without_variant_configuration_returns_empty_values(self):
+        response = self.client.post(
+            "/api/product/",
+            {
+                "title": "Unconfigured JSON Product",
+                "description": "JSON description",
+                "category": self.category.pk,
+                "is_available": True,
+                "variants": [{"base_price": "100.00", "stock": 2}],
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        variant = response.data["variants"][0]
+        self.assertEqual(variant["attributes"], {})
+        self.assertIsNone(variant["color"])
+
+    def test_patch_preserves_omitted_configuration_and_allows_explicit_clear(self):
+        product = self.create_product(
+            "Variant configuration patch",
+            [{
+                "base_price": 100,
+                "stock": 2,
+                "attributes": [self.cotton],
+            }],
+        )
+        variant = product.variants.get()
+        self.assertTrue(variant.colors.exists())
+        self.assertTrue(variant.attributes.exists())
+
+        payload = {
+            "variants": [{
+                "id": variant.pk,
+                "base_price": "100.00",
+                "discounted_price": None,
+                "stock": 2,
+            }]
+        }
+        response = self.client.patch(
+            f"/api/product/{product.pk}/", payload, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        variant.refresh_from_db()
+        self.assertTrue(variant.colors.exists())
+        self.assertTrue(variant.attributes.exists())
+
+        payload["variants"][0].update({"attributes": {}, "color": None})
+        response = self.client.patch(
+            f"/api/product/{product.pk}/", payload, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        variant.refresh_from_db()
+        self.assertFalse(variant.colors.exists())
+        self.assertFalse(variant.attributes.exists())
+        self.assertEqual(response.data["variants"][0]["attributes"], {})
+        self.assertIsNone(response.data["variants"][0]["color"])
+
     def test_create_and_exact_list_detail_contract(self):
         response = self.client.post(
             "/api/product/",
@@ -261,11 +366,13 @@ class ProductEndpointTests(TestCase):
                 "title": "Denim Shirt",
                 "description": "A quality denim shirt.",
                 "category": self.category.pk,
+                "is_available": True,
                 "variants": [{
                     "base_price": "450000",
                     "discounted_price": "380000",
                     "stock": 7,
                     "attributes": {"size": "L", "color": "blue", "material": "cotton"},
+                    "color": self.color_models["blue"].pk,
                 }],
             },
             format="json",
@@ -510,7 +617,8 @@ class ProductEndpointTests(TestCase):
                     "base_price": 150,
                     "discounted_price": None,
                     "stock": 5,
-                    "attributes": {},
+                    "attributes": {"material": "cotton"},
+                    "color": self.color_models["blue"].pk,
                 }],
             },
             format="json",
@@ -600,6 +708,35 @@ class ProductEndpointTests(TestCase):
         max_price = self.client.get("/api/product/", {"max_price": 100})
         self.assertEqual(max_price.data["count"], 1)
 
+    def test_price_sort_keeps_effective_price_order(self):
+        discounted = self.create_product(
+            "Discounted Low",
+            [{
+                "base_price": 400,
+                "discounted_price": 200,
+                "stock": 1,
+            }],
+        )
+        regular = self.create_product(
+            "Regular High", [{"base_price": 300, "stock": 1}]
+        )
+
+        ascending = self.client.get("/api/product/", {"sort": "price_asc"})
+        descending = self.client.get("/api/product/", {"sort": "price_desc"})
+
+        self.assertEqual(
+            [row["title"] for row in ascending.data["results"]],
+            [discounted.title, regular.title],
+        )
+        self.assertEqual(
+            [row["title"] for row in descending.data["results"]],
+            [regular.title, discounted.title],
+        )
+        self.assertEqual(
+            ascending.data["results"][0]["discounted_price"],
+            200,
+        )
+
     def test_query_count_does_not_scale_with_product_or_variant_count(self):
         self.create_product("Query One", [{"base_price": 100, "stock": 1}])
         connection.queries_log.clear()
@@ -631,6 +768,91 @@ class ProductEndpointTests(TestCase):
         many_variant_detail_queries = len(connection.queries)
         self.assertEqual(one_variant_detail_queries, many_variant_detail_queries)
 
+    def test_product_list_avoids_distinct_without_attribute_filters(self):
+        self.create_product("No Attribute Join", [{"base_price": 100, "stock": 1}])
+
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get("/api/product/")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(queries.captured_queries)
+        self.assertEqual(len(queries.captured_queries), 6)
+        self.assertTrue(
+            all(
+                "SELECT DISTINCT" not in query["sql"].upper()
+                for query in queries.captured_queries
+            )
+        )
+
+        with CaptureQueriesContext(connection) as filtered_queries:
+            filtered_response = self.client.get(
+                "/api/product/", {"material": "cotton"}
+            )
+
+        self.assertEqual(filtered_response.status_code, 200, filtered_response.data)
+        self.assertEqual(filtered_response.data["count"], 1)
+        self.assertTrue(
+            any(
+                "SELECT DISTINCT" in query["sql"].upper()
+                for query in filtered_queries.captured_queries
+            )
+        )
+
+    def test_product_list_image_queries_do_not_scale_with_products_or_images(self):
+        first = self.create_product(
+            "First Image Product", [{"base_price": 100, "stock": 1}]
+        )
+        ProductImageModel.objects.create(
+            product=first, image=self.make_png("first.png")
+        )
+
+        with CaptureQueriesContext(connection) as one_image_queries:
+            response = self.client.get("/api/product/", {"page_size": 100})
+
+        self.assertEqual(response.status_code, 200, response.data)
+        first_row = next(
+            row for row in response.data["results"] if row["title"] == first.title
+        )
+        self.assertEqual(first_row["images"][0]["alt"], first.title)
+
+        with CaptureQueriesContext(connection) as one_detail_image_query:
+            response = self.client.get(f"/api/product/{first.pk}/")
+        self.assertEqual(response.status_code, 200, response.data)
+
+        for index in range(3):
+            ProductImageModel.objects.create(
+                product=first, image=self.make_png(f"detail-{index}.png")
+            )
+
+        with CaptureQueriesContext(connection) as many_detail_image_queries:
+            response = self.client.get(f"/api/product/{first.pk}/")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(len(response.data["images"]), 4)
+        self.assertEqual(
+            len(one_detail_image_query.captured_queries),
+            len(many_detail_image_queries.captured_queries),
+        )
+
+        for index in range(3):
+            product = self.create_product(
+                f"Additional Image Product {index}",
+                [{"base_price": 100, "stock": 1}],
+            )
+            ProductImageModel.objects.create(
+                product=product, image=self.make_png(f"additional-{index}.png")
+            )
+
+        with CaptureQueriesContext(connection) as many_image_queries:
+            response = self.client.get("/api/product/", {"page_size": 100})
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(len(response.data["results"]), 4)
+        self.assertEqual(
+            len(one_image_queries.captured_queries),
+            len(many_image_queries.captured_queries),
+        )
+
     def test_attribute_key_endpoint_returns_keys_without_values(self):
         response = self.client.get("/api/attributes/keys/")
         self.assertEqual(response.status_code, 200)
@@ -648,6 +870,24 @@ class ProductEndpointTests(TestCase):
         self.assertNotIn(
             "is_variant",
             {field.name for field in AttributeModel._meta.get_fields()},
+        )
+
+    def test_attribute_values_prefetch_does_not_query_each_value(self):
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get("/api/product/types/")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["count"], 3)
+        self.assertEqual(len(queries.captured_queries), 2)
+        values_by_key = {
+            item["key"]: item["values"] for item in response.data["results"]
+        }
+        self.assertEqual(
+            values_by_key["color"],
+            [
+                {"value": "blue", "label": "Blue"},
+                {"value": "red", "label": "Red"},
+            ],
         )
 
     def test_attribute_values_endpoint_filters_key_and_preserves_labels(self):

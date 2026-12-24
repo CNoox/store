@@ -10,6 +10,7 @@ from product.models import (
     AttributeModel,
     AttributeValueModel,
     CategoryModel,
+    ColorModel,
     ProductModel,
     VariantModel,
 )
@@ -36,6 +37,9 @@ class ProductSerializerTests(TestCase):
         AttributeValueModel.objects.create(
             attribute=self.color, value="black", label="Black"
         )
+        self.black_color = ColorModel.objects.create(
+            value="black", label="Black", hex="#000000"
+        )
         self.admin_context = {
             "request": SimpleNamespace(
                 user=SimpleNamespace(
@@ -49,11 +53,13 @@ class ProductSerializerTests(TestCase):
             "title": "Laptop",
             "description": "Description",
             "category": self.category.pk,
+            "is_available": True,
             "variants": [{
                 "base_price": "500.00",
                 "discounted_price": "450.00",
                 "stock": 3,
                 "attributes": {"material": "metal", "color": "black"},
+                "color": self.black_color.pk,
             }],
         }
         data.update(updates)
@@ -71,6 +77,58 @@ class ProductSerializerTests(TestCase):
         self.assertEqual(variant.attributes.count(), 2)
         field_names = {field.name for field in ProductModel._meta.get_fields()}
         self.assertNotIn("product_attribute_values", field_names)
+
+    def test_create_product_variants_with_optional_color_and_attributes(self):
+        cases = (
+            ({}, 0, 0),
+            ({"color": self.black_color.pk}, 0, 1),
+            ({"attributes": {"material": "metal"}}, 1, 0),
+            (
+                {
+                    "attributes": {"material": "metal"},
+                    "color": self.black_color.pk,
+                },
+                1,
+                1,
+            ),
+        )
+        for index, (configuration, attribute_count, color_count) in enumerate(cases):
+            with self.subTest(configuration=configuration):
+                variant_data = {
+                    "base_price": "500.00",
+                    "stock": 3,
+                    **configuration,
+                }
+                serializer = ProductSerializer(
+                    data=self.payload(
+                        title=f"Optional configuration {index}",
+                        variants=[variant_data],
+                    ),
+                    context=self.admin_context,
+                )
+                self.assertTrue(serializer.is_valid(), serializer.errors)
+                product = serializer.save()
+                variant = product.variants.get()
+                self.assertEqual(variant.attributes.count(), attribute_count)
+                self.assertEqual(variant.colors.count(), color_count)
+
+        empty_configuration = ProductSerializer(
+            data=self.payload(
+                title="Empty configuration",
+                variants=[{
+                    "base_price": "500.00",
+                    "stock": 3,
+                    "attributes": {},
+                    "color": None,
+                }],
+            ),
+            context=self.admin_context,
+        )
+        self.assertTrue(empty_configuration.is_valid(), empty_configuration.errors)
+        product = empty_configuration.save()
+        variant_data = ProductDetailSerializer(product).data["variants"][0]
+        self.assertEqual(variant_data["attributes"], {})
+        self.assertIsNone(variant_data["color"])
 
     def test_product_requires_one_or_more_variants(self):
         missing = self.payload()
@@ -200,6 +258,7 @@ class ProductSerializerTests(TestCase):
             "base_price": 500,
             "stock": 1,
             "attributes": {"color": "black"},
+            "color": self.black_color.pk,
         }
         serializer = ProductSerializer(
             data=self.payload(variants=[variant, variant]),
@@ -257,6 +316,7 @@ class ProductSerializerTests(TestCase):
                     "base_price": 500,
                     "stock": 1,
                     "attributes": {"color": "blue"},
+                    "color": self.black_color.pk,
                 }]
             ),
             context={"request": request},
@@ -286,6 +346,64 @@ class ProductSerializerTests(TestCase):
         product = update.save()
         self.assertEqual(product.description, "Updated")
         self.assertEqual(list(product.variants.values_list("pk", flat=True)), [old_variant_id])
+
+    def test_patch_omitted_variant_configuration_is_preserved_and_explicit_empty_clears(self):
+        create = ProductSerializer(
+            data=self.payload(), context=self.admin_context
+        )
+        self.assertTrue(create.is_valid(), create.errors)
+        product = create.save()
+        variant = product.variants.get()
+        original_attribute_ids = list(
+            variant.attributes.values_list("attribute_value_id", flat=True)
+        )
+        original_color_id = variant.colors.get().color_id
+
+        update = ProductSerializer(
+            product,
+            data={
+                "variants": [{
+                    "id": variant.pk,
+                    "base_price": "500.00",
+                    "discounted_price": "450.00",
+                    "stock": 3,
+                }]
+            },
+            partial=True,
+            context=self.admin_context,
+        )
+        self.assertTrue(update.is_valid(), update.errors)
+        product = update.save()
+        variant.refresh_from_db()
+        self.assertEqual(
+            list(variant.attributes.values_list("attribute_value_id", flat=True)),
+            original_attribute_ids,
+        )
+        self.assertEqual(variant.colors.get().color_id, original_color_id)
+
+        clear = ProductSerializer(
+            product,
+            data={
+                "variants": [{
+                    "id": variant.pk,
+                    "base_price": "500.00",
+                    "discounted_price": "450.00",
+                    "stock": 3,
+                    "attributes": {},
+                    "color": None,
+                }]
+            },
+            partial=True,
+            context=self.admin_context,
+        )
+        self.assertTrue(clear.is_valid(), clear.errors)
+        product = clear.save()
+        variant = product.variants.get()
+        self.assertFalse(variant.attributes.exists())
+        self.assertFalse(variant.colors.exists())
+        response_variant = ProductDetailSerializer(product).data["variants"][0]
+        self.assertEqual(response_variant["attributes"], {})
+        self.assertIsNone(response_variant["color"])
 
     def test_list_and_detail_shapes_do_not_leak_old_or_internal_fields(self):
         create = ProductSerializer(

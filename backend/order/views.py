@@ -40,7 +40,7 @@ class OrderViewSet(ViewSet):
         return paginator.get_paginated_response(serializer.data)
     @extend_schema(responses={200: PaginateSelectOrderSerializer})
     def retrieve(self, request, pk=None):
-        order = self.queryset.filter(order_number=pk).first()
+        order = self.queryset.select_related('address').filter(order_number=pk).first()
         if not order:
             raise NotFound('Order was not found.')
         serializer = SelectOrderSerializer(instance=order)
