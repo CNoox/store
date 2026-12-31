@@ -1,8 +1,9 @@
 import re
 
 from rest_framework import serializers
-from .models import UserModel,ProfileModel
+from .models import UserModel,ProfileModel,ProfileAvatarModel
 from django.conf import settings
+from cart.serializer import ImageSerializer
 
 
 class EmailSerializer(serializers.Serializer):
@@ -33,7 +34,7 @@ class UserListSerializer(serializers.ModelSerializer):
     id = serializers.IntegerField(read_only=True)
     first_name = serializers.CharField(source='profile.first_name')
     last_name = serializers.CharField(source='profile.last_name')
-    avatar = serializers.ImageField(source='profile.avatar',required=False)
+    avatar = serializers.SerializerMethodField(source='profile.avatar',required=False)
     is_active = serializers.BooleanField()
     class Meta:
         model = UserModel
@@ -44,6 +45,16 @@ class UserListSerializer(serializers.ModelSerializer):
                   'created_at', 'last_login',
                   'updated_at'
                   ]
+    def get_avatar(self,obj):
+        avatar = getattr(obj.profile, 'avatar', None)
+        if avatar is None or not avatar.image:
+            return None
+        request = self.context.get("request")
+        return {
+            'id': avatar.id,
+            'image': request.build_absolute_uri(avatar.image.url),
+            'alt': 'عکس پروفایل'
+        }
 
     def update(self, instance, validated_data):
         instance.is_active = validated_data.get('is_active', instance.is_active)
@@ -58,7 +69,8 @@ class ProfleUserSerializer(serializers.ModelSerializer):
     first_name = serializers.CharField(source='profile.first_name')
     last_name = serializers.CharField(source='profile.last_name')
     email = serializers.EmailField(read_only=True)
-    avatar = serializers.ImageField(source='profile.avatar', required=False)
+    image = serializers.ImageField(source='profile.avatar', required=False,write_only=True)
+    avatar = serializers.SerializerMethodField(source='profile.avatar',read_only=True)
     last_login = serializers.DateTimeField(read_only=True)
     created_at = serializers.DateTimeField(read_only=True)
     updated_at = serializers.DateTimeField(read_only=True)
@@ -68,23 +80,32 @@ class ProfleUserSerializer(serializers.ModelSerializer):
                   'last_name', 'email',
                   'phone_number', 'avatar',
                   'created_at','last_login',
-                  'updated_at'
+                  'updated_at','image'
                   ]
+
+    def get_avatar(self, obj):
+        avatar = getattr(obj.profile, 'avatar', None)
+        if avatar is None or not avatar.image:
+            return None
+        request = self.context.get("request")
+        return {
+            'id': avatar.id,
+            'image': request.build_absolute_uri(avatar.image.url),
+            'alt': 'عکس پروفایل'
+        }
 
     def update(self, instance, validated_data):
         profile_data = validated_data.pop('profile', {})
         instance.phone_number = validated_data.get('phone_number', instance.phone_number)
-        if not hasattr(instance, 'profile'):
-            ProfileModel.objects.create(**profile_data,user_id=instance.id)
-            instance.save()
-            instance.refresh_from_db()
-            return instance
         profile = instance.profile
         profile.first_name = profile_data.get('first_name', profile.first_name)
         profile.last_name = profile_data.get('last_name', profile.last_name)
-        profile.avatar = profile_data.get('avatar', profile.avatar)
+        profile.avatar.image = profile_data.get('avatar', profile.avatar.image)
         instance.save()
         profile.save()
+        avatar = profile.avatar
+        avatar.save()
+        avatar.refresh_from_db()
         return instance
 
     def validate_avatar(self, avatar):

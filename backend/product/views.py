@@ -5,6 +5,9 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.exceptions import NotFound, ValidationError
 from drf_spectacular.utils import extend_schema, OpenApiParameter
+
+from django.conf import settings
+
 from django.db.models import (
     Case,
     DecimalField,
@@ -17,12 +20,16 @@ from django.db.models import (
     Subquery,
     Value,
     When,
+    Exists,
 )
 from django.db.models.functions import Coalesce
 from django.db.models.deletion import ProtectedError
 from permission import IsOwnerorReadonly
 
 from paginator import paginate
+
+from django.core.cache import cache
+import hashlib
 
 from .models import (
     ProductModel,
@@ -262,19 +269,42 @@ class ProductView(viewsets.ViewSet):
         ],
     )
     def list(self, request):
-        search = request.query_params.get('search')
-        category = request.query_params.get('category')
-        min_price = request.query_params.get('min_price')
-        max_price = request.query_params.get('max_price')
-        sort = request.query_params.get('sort')
+        params = request.query_params
+
+        raw_key = repr((
+            request.build_absolute_uri(request.path),
+            sorted(params.lists()),
+        ))
+        cache_key = "product_list:" + hashlib.sha256(raw_key.encode()).hexdigest()
+
+        cache_data = cache.get(cache_key)
+        if cache_data is not None:
+            return Response(cache_data)
+
+        search = params.get("search")
+        category = params.get("category")
+        sort = params.get("sort")
+
+        prices = {}
+        for name in ("min_price", "max_price"):
+            value = params.get(name)
+            if not value:
+                continue
+            try:
+                prices[name] = int(value)
+            except ValueError:
+                raise ValidationError({name: "Must be a non-negative integer."})
+            if prices[name] < 0:
+                raise ValidationError({name: "Must be a non-negative integer."})
+
         queryset = self.get_list_queryset(
-            include_effective_price=bool(min_price)
-            or sort in ('price_asc', 'price_desc'),
-            include_max_price=bool(max_price),
+            include_effective_price="min_price" in prices
+                                    or sort in ("price_asc", "price_desc"),
+            include_max_price="max_price" in prices,
         )
+
         # if not request.user.is_superuser:
         #     queryset = queryset.filter(is_available=True)
-        has_attribute_filter = False
 
         if search:
             queryset = queryset.filter(title__icontains=search)
@@ -285,53 +315,45 @@ class ProductView(viewsets.ViewSet):
                 | Q(category__slug__iexact=category)
             )
 
-        if min_price:
-            try:
-                min_price = int(min_price)
-            except (TypeError, ValueError):
-                raise ValidationError({"min_price": "Must be a non-negative integer."})
-            if min_price < 0:
-                raise ValidationError({"min_price": "Must be a non-negative integer."})
-            queryset = queryset.filter(list_effective_price__gte=min_price)
+        if "min_price" in prices:
+            queryset = queryset.filter(list_effective_price__gte=prices["min_price"])
 
-        if max_price:
-            try:
-                max_price = int(max_price)
-            except (TypeError, ValueError):
-                raise ValidationError({"max_price": "Must be a non-negative integer."})
-            if max_price < 0:
-                raise ValidationError({"max_price": "Must be a non-negative integer."})
-            queryset = queryset.filter(max_available_effective_price__lte=max_price)
+        if "max_price" in prices:
+            queryset = queryset.filter(
+                max_available_effective_price__lte=prices["max_price"]
+            )
 
-        if sort:
-            if sort == 'price_asc':
-                queryset = queryset.order_by(
-                    F("list_effective_price").asc(nulls_last=True), "id"
-                )
-            elif sort == 'price_desc':
-                queryset = queryset.order_by(
-                    F("list_effective_price").desc(nulls_last=True), "-id"
-                )
-
-        for key, values in self.request.query_params.lists():
-            if key in ["page", "page_size", "sort", "search", "min_price", "max_price", "category"]:
+        for key, values in params.lists():
+            if key in ("page", "page_size", "sort", "search",
+                       "min_price", "max_price", "category"):
                 continue
-            has_attribute_filter = True
-            attribute_query = Q(pk__in=[])
-            for value in values:
-                attribute_query |= Q(
-                    variants__attributes__attribute_value__attribute__key__iexact=key,
-                    variants__attributes__attribute_value__value=value,
-                )
-            queryset = queryset.filter(attribute_query)
+            matches = queryset.model._default_manager.filter(
+                pk=OuterRef("pk"),
+                variants__attributes__attribute_value__attribute__key__iexact=key,
+                variants__attributes__attribute_value__value__in=values,
+            )
+            queryset = queryset.filter(Exists(matches))
 
-        if has_attribute_filter:
-            queryset = queryset.distinct()
+        if sort == "price_asc":
+            queryset = queryset.order_by(
+                F("list_effective_price").asc(nulls_last=True), "id"
+            )
+        elif sort == "price_desc":
+            queryset = queryset.order_by(
+                F("list_effective_price").desc(nulls_last=True), "-id"
+            )
+        elif not queryset.ordered:
+            queryset = queryset.order_by("id")
 
         paginator = paginate()
         page = paginator.paginate_queryset(queryset, request)
-        serializer = ProductListSerializer(page, many=True, context={'request': request})
-        return paginator.get_paginated_response(serializer.data)
+        serializer = ProductListSerializer(
+            page, many=True, context={"request": request}
+        )
+        result = paginator.get_paginated_response(serializer.data)
+
+        cache.set(cache_key, result.data, timeout=settings.CACHE_FOR_USERS)
+        return result
 
     @extend_schema(responses=GET_PRODUCT_RESPONSE)
     def retrieve(self, request, pk=None):

@@ -28,6 +28,7 @@ urlpatterns = [
     path('api/account/', include('account.urls', namespace='account')),
     path('api/product/', include('product.urls', namespace='product')),
     path('api/order/', include('order.urls', namespace='order')),
+    path('api/cart/', include('cart.urls', namespace='cart')),
 ]
 if settings.DEBUG:
     urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

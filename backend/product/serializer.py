@@ -20,6 +20,7 @@ from .models import (
     variant_configuration_batch,
     validate_product_variant_combinations,
 )
+from .exceptions import AuthError
 
 
 def _is_super_admin(user):
@@ -563,7 +564,7 @@ class ProductSerializer(serializers.ModelSerializer):
         if self.instance:
             queryset = queryset.exclude(pk=self.instance.pk)
         if queryset.exists():
-            raise serializers.ValidationError("A product with this title already exists.")
+            raise AuthError("A product with this title already exists.")
         return title
 
     allowed_input_fields = frozenset(

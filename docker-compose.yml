@@ -20,6 +20,8 @@ services:
     image: redis:7
     expose:
       - "6379"
+    ports:
+    - "6379:6379"
     restart: unless-stopped
   backend:
     build: ./backend/
@@ -66,7 +68,7 @@ services:
       - static_volume:/app/static/
       - media_volume:/app/media/
     ports:
-      - "80:80"
+      - "8080:80"
     depends_on:
       - backend
     restart: unless-stopped

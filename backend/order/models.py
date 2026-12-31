@@ -6,20 +6,6 @@ import secrets
 
 # Create your models here.
 
-class CartModel(models.Model):
-    user = models.OneToOneField(UserModel, on_delete=models.CASCADE,related_name='cart')
-
-    def __str__(self):
-        return f"Cart #{self.pk} - {self.user}"
-
-class CartItemModel(models.Model):
-    cart = models.ForeignKey(CartModel,on_delete=models.CASCADE,related_name="items",)
-    product = models.ForeignKey(ProductModel,on_delete=models.CASCADE,related_name="cart_items",)
-    quantity = models.PositiveIntegerField(validators=[MinValueValidator(1)])
-
-    class Meta:
-        constraints = [models.UniqueConstraint(fields=["cart", "product"],name="unique_product_per_cart",)]
-
 
 
 class OrderModel(models.Model):

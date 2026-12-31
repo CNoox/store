@@ -27,7 +27,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 SECRET_KEY = os.environ.get('SECRET_KEY')
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.environ.get('DEBUG') == "True"
+DEBUG = os.environ.get('DEBUG') != "True"
 
 ALLOWED_HOSTS = [f'{os.environ.get("ALLOW_HOST")}']
 
@@ -44,6 +44,7 @@ LOCAL_APPS = [
     'account.apps.AccountConfig',
     'product.apps.ProductConfig',
     'order.apps.OrderConfig',
+    'cart.apps.CartConfig',
 ]
 
 # Application definition
@@ -213,3 +214,5 @@ MAX_IMAGE_SIZE_COUNT = 5 # per mb
 MAX_IMAGE_SIZE = MAX_IMAGE_SIZE_COUNT * 1024 * 1024
 
 MAX_IMAGE_PER_PRODUCT = 8
+
+CACHE_FOR_USERS = 5

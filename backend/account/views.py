@@ -9,7 +9,7 @@ from .serializer import (EmailSerializer, EmailOTPSerializer,
                          )
 from rest_framework import status, viewsets
 from .tasks import update_last_login_task
-from .models import UserModel, ProfileModel
+from .models import UserModel, ProfileModel,ProfileAvatarModel
 from drf_spectacular.utils import extend_schema, OpenApiParameter
 from .schemas.response import LOGIN_OTP_RESPONSES, VERIFY_OTP_RESPONSES, LOGOUT_RESPONSES
 from django.utils import timezone
@@ -85,13 +85,13 @@ class VerifyOTPView(APIView):
                     user = UserModel.objects.get(email=email)
                     if user.is_active == False:
                         raise PermissionDenied('User is banned.')
-                    ProfileModel.objects.get_or_create(user=user)
                     update_last_login_task.delay(pk=user.pk)
                     token = create_token(user=user)
                     serializer = UserSerializer(instance=user)
                     return Response({'data': {'user': serializer.data}, 'token': token}, status=status.HTTP_200_OK)
                 user = UserModel.objects.create_user(email=email)
-                ProfileModel.objects.get_or_create(user=user)
+                profile = ProfileModel.objects.create(user=user)
+                ProfileAvatarModel.objects.create(profile=profile)
                 update_last_login_task.delay(pk=user.pk)
                 token = create_token(user=user)
                 serializer = UserSerializer(instance=user)
@@ -179,7 +179,7 @@ class ProfileView(viewsets.ViewSet):
     def partial_update(self, request):
         user_id = request.user.id
         queryset = self.queryset.filter(pk=user_id).first()
-        serializer = ProfleUserSerializer(instance=queryset, data=request.data, partial=True)
+        serializer = ProfleUserSerializer(instance=queryset, data=request.data, partial=True,context={"request": request})
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return Response(serializer.data,status=status.HTTP_200_OK)

@@ -13,9 +13,18 @@ class UserManager(BaseUserManager):
             user.set_password(password)
         user.is_active = True
         user.save(using=self._db)
+        if user.is_staff == True:
+            profile = ProfileModel.objects.create(user=user)
+            ProfileAvatarModel.objects.create(profile=profile)
         return user
     def create_user(self, email, password=None, **extra_fields):
         return self._create_user(email, password, **extra_fields)
+    def create_user_with_phone_number(self,phone_number, **extra_fields):
+        if not phone_number:
+            raise ValueError('Users must have an phone number')
+        user = self.model(phone_number=phone_number, **extra_fields)
+        user.save(using=self._db)
+        return user
     def create_superuser(self, email, password):
         return self._create_user(email, password, is_staff=True, is_superuser=True)
 
@@ -48,12 +57,15 @@ class UserTokenModel(models.Model):
     is_active = models.BooleanField(default=True)
 
 def profile_image_upload_to(instance, filename):
-    return f'profile/{instance.user.id}/{filename}'
+    return f'profile/{instance.profile.user.id}/{filename}'
 class ProfileModel(models.Model):
     user = models.OneToOneField(UserModel, on_delete=models.CASCADE, primary_key=True, related_name='profile')
     first_name = models.CharField(max_length=255)
     last_name = models.CharField(max_length=255)
-    avatar = models.ImageField(upload_to=profile_image_upload_to,null=True, blank=True)
 
     def __str__(self):
         return f'{self.first_name} {self.last_name}'
+
+class ProfileAvatarModel(models.Model):
+    profile = models.OneToOneField(ProfileModel, on_delete=models.CASCADE,related_name='avatar')
+    image = models.ImageField(upload_to=profile_image_upload_to, null=True, blank=True)

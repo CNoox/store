@@ -9,6 +9,7 @@ from rest_framework.exceptions import (
 )
 from rest_framework import status
 from account.exceptions import TokenMissing, TokenExpired, TokenInvalid
+from product.exceptions import AuthError
 
 def custom_exception_handler(exc, context):
     response = exception_handler(exc, context)
@@ -17,6 +18,9 @@ def custom_exception_handler(exc, context):
     if isinstance(exc, ValidationError):
         code = "VALIDATION_ERROR"
         message = "The provided data is invalid."
+    elif isinstance(exc, AuthError):
+        code = "AUTH_ERROR"
+        message = "Authentication credentials were not provided."
     elif isinstance(exc, NotAuthenticated):
         code = "TOKEN_MISSING"
         message = "Authentication token is required."
