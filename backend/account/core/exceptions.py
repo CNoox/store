@@ -7,6 +7,8 @@ from rest_framework.exceptions import (
     Throttled,
     NotAuthenticated,
 )
+from cart.exceptions import CartItemUNAVAILABLE,CartItemStockClamped,CartDistinctLimitExceeded
+
 from rest_framework import status
 from account.exceptions import TokenMissing, TokenExpired, TokenInvalid
 from product.exceptions import AuthError
@@ -18,6 +20,15 @@ def custom_exception_handler(exc, context):
     if isinstance(exc, ValidationError):
         code = "VALIDATION_ERROR"
         message = "The provided data is invalid."
+    elif isinstance(exc, CartItemStockClamped):
+        code = "CART_ITEM_STOCK_CLAMPED"
+        message = "Stock clamping is enabled."
+    elif isinstance(exc, CartDistinctLimitExceeded):
+        code = "CART_DISTINCT_LIMIT_EXCEEDED"
+        message = "Distinct limit exceeded."
+    elif isinstance(exc, CartItemUNAVAILABLE):
+        code = "CART_ITEM_UNAVAILABLE"
+        message = "The requested item was not found."
     elif isinstance(exc, AuthError):
         code = "AUTH_ERROR"
         message = "Authentication credentials were not provided."

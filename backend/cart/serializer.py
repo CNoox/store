@@ -1,12 +1,21 @@
 from rest_framework import serializers
 from cart.models import CartItemModel,CartModel
-from product.models import VariantModel
+from product.models import VariantModel,ProductImageModel
+from rest_framework.exceptions import NotFound
+from .exceptions import CartItemUNAVAILABLE,CartDistinctLimitExceeded,CartItemStockClamped
 
 
-class ImageSerializer(serializers.Serializer):
+class ImageSerializer(serializers.ModelSerializer):
     id = serializers.IntegerField(read_only=True)
-    url = serializers.URLField(read_only=True)
-    alt = serializers.CharField(read_only=True)
+    url = serializers.SerializerMethodField(source='image.url',read_only=True)
+    alt = serializers.CharField(source='product.title',read_only=True)
+    class Meta:
+        model = ProductImageModel
+        fields = ['id','url','alt']
+
+    def get_url(self, obj):
+        request = self.context.get('request')
+        return request.build_absolute_uri(obj.image.url)
 
 class ColorSerializer(serializers.Serializer):
     value = serializers.CharField(read_only=True)
@@ -17,8 +26,8 @@ class CartItemSerializer(serializers.ModelSerializer):
     variant_id = serializers.IntegerField(source='variant.id',read_only=True)
     product_id = serializers.IntegerField(source='variant.product.id',read_only=True)
     title = serializers.CharField(source='variant.product.title',read_only=True)
-    image = ImageSerializer(read_only=True)
-    color = ColorSerializer(source='variant.colors.color',read_only=True)
+    image = serializers.SerializerMethodField(read_only=True)
+    color = serializers.SerializerMethodField(source='variant.colors.color',read_only=True)
     attributes = serializers.SerializerMethodField(read_only=True)
     quantity = serializers.IntegerField(read_only=True)
     base_price = serializers.IntegerField(source='variant.base_price',read_only=True)
@@ -40,9 +49,13 @@ class CartItemSerializer(serializers.ModelSerializer):
                   'stock','availability_status','warning_code']
 
     def get_image(self,obj):
+        request = self.context.get('request')
         images = obj.variant.product.images.all()
-        return ImageSerializer(images[0]).data if images else None
+        return ImageSerializer(images[0],context={'request':request}).data if images else None
 
+    def get_color(self,obj):
+        color = obj.variant.colors.first().color
+        return ColorSerializer(color).data if color else None
 
     def get_attributes(self, obj):
         assignment = obj.variant.attributes.all()
@@ -110,7 +123,7 @@ class SummarySerializer(serializers.Serializer):
         warnings = []
         if any(item.quantity > item.variant.stock and item.variant.stock > 0 for item in obj.items.all()):
             warnings.append('CART_ITEM_STOCK_CLAMPED')
-        elif any(item.variant.stock <= 0 or not item.variant.product.is_available for item in obj.items.all()):
+        if any(item.variant.stock <= 0 or not item.variant.product.is_available for item in obj.items.all()):
             warnings.append('CART_ITEM_UNAVAILABLE')
         return warnings or None
 
@@ -123,37 +136,32 @@ class CartSerializer(serializers.ModelSerializer):
         model = CartModel
         fields = ['items','summary']
 
-class WriteItemCartSerializer(serializers.ModelSerializer):
-    variant = serializers.PrimaryKeyRelatedField(
-        queryset=VariantModel.objects.all()
-    )
+class WriteCartSerializer(serializers.Serializer):
     quantity = serializers.IntegerField(min_value=1)
 
     class Meta:
         model = CartItemModel
-        fields = ['variant', 'quantity']
-
-
-class WriteCartSerializer(serializers.Serializer):
-    items = WriteItemCartSerializer(many=True)
+        fields = ['variant_id', 'quantity']
 
     def create(self, validated_data):
         cart = self.context['cart']
-        items_data = validated_data.pop('items')
-        if len(items_data) > 30:
-            raise serializers.ValidationError({'Error for count of items'})
-        for item in items_data:
-            variant = cart.items.filter(variant=item['variant']).exists()
-            if variant:
-                variant = cart.items.filter(variant=item['variant']).first()
-                variant.quantity =+ item['quantity']
-                variant.save()
-                return cart
-            CartItemModel.objects.update_or_create(
-                cart=cart,
-                variant=item['variant'],
-                quantity=item['quantity']
-            )
-
+        variant_id = self.context['variant_id']
+        if cart.items.count() >= 30:
+            raise CartDistinctLimitExceeded('CART_DISTINCT_LIMIT_EXCEEDED')
+        variant = VariantModel.objects.filter(id=variant_id).first()
+        if not variant:
+            raise NotFound('CART_VARIANT_NOT_FOUND')
+        if not variant.product.is_available or variant.stock <= 0:
+            raise CartItemUNAVAILABLE('CART_ITEM_UNAVAILABLE')
+        if variant.stock < validated_data['quantity']:
+            raise CartItemStockClamped('CART_ITEM_STOCK_CLAMPED')
+        CartItemModel.objects.update_or_create(
+            cart=cart,
+            variant=variant,
+            defaults={
+                'quantity': validated_data['quantity']
+            }
+        )
+        cart.refresh_from_db()
         return cart
 
